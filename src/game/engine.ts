@@ -1,0 +1,2573 @@
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { BuiltArena, buildArena, disposeArena } from './arenas';
+import { ProceduralAudio } from './audio';
+import {
+  buildCombatProfile,
+  createTelemetry,
+  recordAttack,
+  recordAvoidedDamage,
+  recordDistanceSample,
+  recordDodge,
+  recordHit,
+} from './combatMemory';
+import { evaluateCompanionAI } from './companionAI';
+import {
+  ARENA_RADIUS,
+  BOSS_HIT_RADIUS,
+  COMPANION_HIT_RADIUS,
+  DEFAULT_CONFIG,
+  MINION_HIT_RADIUS,
+  PLAYER_HIT_RADIUS,
+  STAGE_ORDER,
+  cloneConfig,
+} from './config';
+import { HERO_LIST, HEROES, pickCompanionHero } from './heroes';
+import { checkMatchOutcome, isCompanionAllowed, validateDoomDamage } from './matchState';
+import {
+  ArticulatedCharacter,
+  buildBossModel,
+  buildCoopNodeModel,
+  buildHeroModel,
+  buildMinionModel,
+  disposeCharacter,
+} from './models';
+import { ArenaTextureSet, createProceduralTextures, disposeTextures } from './textures';
+import {
+  AIDecisionSnapshot,
+  AdaptationType,
+  DodgeDirection,
+  EndSummary,
+  GameConfig,
+  GamePhase,
+  GameUISnapshot,
+  GraphicsQuality,
+  HeroId,
+  StageId,
+  TelemetryState,
+} from './types';
+import { VFXManager } from './vfx';
+import { VILLAINS } from './villains';
+
+interface Projectile {
+  mesh: THREE.Mesh;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vz: number;
+  radius: number;
+  damage: number;
+  life: number;
+  owner: 'player' | 'companion' | 'enemy';
+  color: number;
+  isCoop: boolean;
+  isSpecial: boolean;
+  isRicochet?: boolean;
+  bouncesLeft?: number;
+  homing?: boolean;
+}
+
+interface TelegraphHazard {
+  mesh: THREE.Mesh;
+  x: number;
+  z: number;
+  radius: number;
+  elapsed: number;
+  windup: number;
+  damage: number;
+  color: number;
+  type: 'circle' | 'ring' | 'vortex';
+  targetTag: 'player' | 'companion' | 'both';
+  detonated: boolean;
+  linger: number;
+}
+
+interface MinionEntity {
+  group: THREE.Group;
+  x: number;
+  z: number;
+  hp: number;
+  maxHp: number;
+  attackCooldown: number;
+  hitFlash: number;
+  orbitAngle: number;
+}
+
+interface IllusionEntity {
+  model: ArticulatedCharacter;
+  x: number;
+  z: number;
+  attackCooldown: number;
+  life: number;
+}
+
+interface CoopNodeEntity {
+  id: string;
+  group: THREE.Group;
+  crystal: THREE.Mesh;
+  ring: THREE.Mesh;
+  material: THREE.MeshStandardMaterial;
+  x: number;
+  z: number;
+  hp: number;
+  maxHp: number;
+  active: boolean;
+  destabilized: boolean;
+}
+
+const _v1 = new THREE.Vector3();
+const _v2 = new THREE.Vector3();
+const _v3 = new THREE.Vector3();
+const _mouseNdc = new THREE.Vector2();
+const _groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+const _raycaster = new THREE.Raycaster();
+
+function detectSoftwareGl(): boolean {
+  try {
+    const gl = document.createElement('canvas').getContext('webgl2');
+    if (!gl) return true;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+    const gpu = String(gl.getParameter(param));
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+  } catch {
+    return true;
+  }
+}
+
+export class AvengersRushEngine {
+  private container: HTMLElement;
+  private onSnapshot: (snap: GameUISnapshot) => void;
+  private isSoftwareGl: boolean;
+
+  private renderer: THREE.WebGLRenderer;
+  private scene: THREE.Scene;
+  private camera: THREE.PerspectiveCamera;
+  private keyLight: THREE.DirectionalLight;
+  private hemiLight: THREE.HemisphereLight;
+  private rimLight: THREE.DirectionalLight;
+  private textures: ArenaTextureSet;
+  private vfx: VFXManager;
+  private audio = new ProceduralAudio();
+
+  private currentArena: BuiltArena | null = null;
+  private showcaseGroup = new THREE.Group();
+  private showcaseHeroes: Record<HeroId, ArticulatedCharacter>;
+  private showcaseTurnAngle = 0;
+
+  // Game state
+  private config: GameConfig = cloneConfig(DEFAULT_CONFIG);
+  private phase: GamePhase = 'title';
+  private previousPhase: GamePhase = 'playing';
+  private selectedHero: HeroId = 'ironman';
+  private stage: StageId = 'loki';
+  private matchElapsed = 0;
+  private introTimer = 0;
+  private fractureTimer = 0;
+  private hitStopTimer = 0;
+  private shakeStrength = 0;
+  private simTime = 0;
+
+  // Entities
+  private playerModel: ArticulatedCharacter | null = null;
+  private playerX = 0;
+  private playerZ = 10;
+  private playerYaw = Math.PI;
+  private playerHp = 210;
+  private playerMaxHp = 210;
+  private playerResource = 100;
+  private playerMaxResource = 100;
+  private playerDodgeTimer = 0;
+  private playerDodgeCooldown = 0;
+  private playerDodgeVx = 0;
+  private playerDodgeVz = 0;
+  private playerBlocking = false;
+  private playerBlockHeld = false;
+  private playerAnimTimer = 0;
+  private playerWalkCycle = 0;
+  private cooldowns = { primary: 0, secondary: 0, dodge: 0, special: 0, coop: 0 };
+  private hasMovedTutorial = false;
+  private hasAttackedTutorial = false;
+  private hasDodgedTutorial = false;
+
+  private bossModel: ArticulatedCharacter | null = null;
+  private bossX = 0;
+  private bossZ = -8;
+  private bossYaw = 0;
+  private bossHp = 460;
+  private bossMaxHp = 460;
+  private bossShieldActive = false;
+  private bossShieldHp = 0;
+  private bossShieldMaxHp = 0;
+  private bossAttackTimer = 1.6;
+  private bossSpecialTimer = 5.2;
+  private bossTeleportTimer = 7.5;
+  private bossStaggerTimer = 0;
+  private bossTelegraphTimer = 0;
+  private bossTelegraphTarget: 'player' | 'companion' = 'player';
+  private bossAnimCycle = 0;
+  private bossSoloBlockedFlash = 0;
+
+  // Companion (STRICTLY null before Doctor Doom!)
+  private companionModel: ArticulatedCharacter | null = null;
+  private companionHeroId: HeroId | null = null;
+  private companionX = -5;
+  private companionZ = 7;
+  private companionYaw = Math.PI;
+  private companionHp = 240;
+  private companionMaxHp = 240;
+  private companionResource = 100;
+  private companionDowned = false;
+  private companionReviveProgress = 0;
+  private companionAttackCd = 0;
+  private companionSpecialCd = 0;
+  private companionCoopCd = 0;
+  private companionDodgeCd = 0;
+  private companionDodgeTimer = 0;
+  private companionDodgeVx = 0;
+  private companionDodgeVz = 0;
+  private companionWalkCycle = 0;
+  private aiDecisionTimer = 0;
+  private aiSnapshot: AIDecisionSnapshot | null = null;
+
+  // Doom Dual Resonance & Adaptive state
+  private coopNodes: CoopNodeEntity[] = [];
+  private resonanceActive = false;
+  private resonanceRemaining = 0;
+  private resonanceMeter = 0;
+  private coopStrikesLanded = 0;
+  private requiredCoopStrikes = 2;
+  private nodeRespawnTimer = 0;
+  private doomAdaptation: AdaptationType = 'none';
+  private doomAdaptationRemaining = 0;
+  private doomAdaptTimer = 11;
+  private doomAdaptationsTriggered = 0;
+
+  // Dynamic entities
+  private minions: MinionEntity[] = [];
+  private illusions: IllusionEntity[] = [];
+  private projectiles: Projectile[] = [];
+  private hazards: TelegraphHazard[] = [];
+
+  // Telemetry & UI feedback
+  private telemetry: TelemetryState = createTelemetry();
+  private distanceSampleTimer = 0;
+  private bannerText = '';
+  private bannerTone: 'neutral' | 'warn' | 'coop' | 'hit' = 'neutral';
+  private bannerTimer = 0;
+  private summary: EndSummary | null = null;
+  private stagesCleared = 0;
+
+  // Input state
+  private keys = new Set<string>();
+  private aimPoint = new THREE.Vector3(0, 0, -4);
+  private mouseDownLeft = false;
+  private mouseDownRight = false;
+  private rightClickTime = 0;
+
+  // Loop & lifecycle
+  private frameId = 0;
+  private lastTs = 0;
+  private snapshotTimer = 0;
+  private disposed = false;
+
+  private sharedProjGeo = new THREE.SphereGeometry(0.28, 10, 10);
+  private sharedHazardGeo = new THREE.CircleGeometry(1, 32);
+  private sharedRingGeo = new THREE.RingGeometry(0.72, 1.0, 36);
+
+  constructor(container: HTMLElement, onSnapshot: (snap: GameUISnapshot) => void) {
+    this.container = container;
+    this.onSnapshot = onSnapshot;
+    this.isSoftwareGl = detectSoftwareGl();
+
+    this.sharedHazardGeo.rotateX(-Math.PI / 2);
+    this.sharedRingGeo.rotateX(-Math.PI / 2);
+
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: !this.isSoftwareGl,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.1;
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
+
+    container.appendChild(this.renderer.domElement);
+    this.renderer.domElement.style.display = 'block';
+    this.renderer.domElement.style.width = '100%';
+    this.renderer.domElement.style.height = '100%';
+
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color(0x0f1623);
+    this.scene.fog = new THREE.FogExp2(0x111927, 0.015);
+
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    pmrem.dispose();
+
+    const w = container.clientWidth || window.innerWidth;
+    const h = container.clientHeight || window.innerHeight;
+    this.camera = new THREE.PerspectiveCamera(46, Math.max(0.5, w / Math.max(1, h)), 0.5, 260);
+    this.camera.position.set(0, 14, 24);
+    this.camera.lookAt(0, 1.5, 0);
+
+    // Balanced warm/cool 3-point lighting rig
+    this.hemiLight = new THREE.HemisphereLight(0x7fb5ff, 0x262d38, 0.95);
+    this.scene.add(this.hemiLight);
+
+    this.keyLight = new THREE.DirectionalLight(0xffe6c7, 2.6);
+    this.keyLight.position.set(16, 26, 18);
+    this.keyLight.castShadow = !this.isSoftwareGl;
+    this.keyLight.shadow.mapSize.set(1024, 1024);
+    this.keyLight.shadow.camera.near = 4;
+    this.keyLight.shadow.camera.far = 75;
+    this.keyLight.shadow.camera.left = -22;
+    this.keyLight.shadow.camera.right = 22;
+    this.keyLight.shadow.camera.top = 22;
+    this.keyLight.shadow.camera.bottom = -22;
+    this.keyLight.shadow.bias = -0.0005;
+    this.keyLight.shadow.normalBias = 0.03;
+    this.scene.add(this.keyLight);
+
+    this.rimLight = new THREE.DirectionalLight(0x38bdf8, 1.25);
+    this.rimLight.position.set(-18, 14, -20);
+    this.scene.add(this.rimLight);
+
+    this.textures = createProceduralTextures(this.renderer.capabilities.getMaxAnisotropy());
+    this.vfx = new VFXManager(this.isSoftwareGl ? 140 : 240);
+    this.scene.add(this.vfx.group);
+
+    // Build initial hero selection turntable over live Loki plaza background
+    this.loadArena('loki');
+    this.showcaseHeroes = {
+      ironman: buildHeroModel('ironman', this.textures.contactShadow, this.textures.runeRing),
+      captain: buildHeroModel('captain', this.textures.contactShadow, this.textures.runeRing),
+      thor: buildHeroModel('thor', this.textures.contactShadow, this.textures.runeRing),
+    };
+    HERO_LIST.forEach((id, i) => {
+      const m = this.showcaseHeroes[id];
+      const angle = (i - 1) * 0.65;
+      m.root.position.set(Math.sin(angle) * 4.4, 0, Math.cos(angle) * 1.4 - 1.5);
+      m.root.rotation.y = -angle * 0.45;
+      this.showcaseGroup.add(m.root);
+    });
+    this.scene.add(this.showcaseGroup);
+
+    if (!this.isSoftwareGl) {
+      this.renderer.compile(this.scene, this.camera);
+    }
+
+    this.bindEvents();
+    this.emitSnapshot(true);
+
+    this.lastTs = performance.now();
+    this.scheduleNextTick();
+  }
+
+  private bindEvents(): void {
+    window.addEventListener('resize', this.handleResize);
+    window.addEventListener('keydown', this.handleKeyDown);
+    window.addEventListener('keyup', this.handleKeyUp);
+    this.renderer.domElement.addEventListener('pointermove', this.handlePointerMove);
+    this.renderer.domElement.addEventListener('pointerdown', this.handlePointerDown);
+    window.addEventListener('pointerup', this.handlePointerUp);
+    this.renderer.domElement.addEventListener('contextmenu', this.handleContextMenu);
+    this.renderer.domElement.addEventListener('webglcontextlost', this.handleContextLost);
+  }
+
+  private handleContextLost = (e: Event): void => {
+    e.preventDefault();
+  };
+
+  private handleContextMenu = (e: MouseEvent): void => {
+    e.preventDefault();
+  };
+
+  private handleResize = (): void => {
+    if (this.disposed) return;
+    const w = this.container.clientWidth || window.innerWidth;
+    const h = this.container.clientHeight || window.innerHeight;
+    this.camera.aspect = Math.max(0.5, w / Math.max(1, h));
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h);
+  };
+
+  private handleKeyDown = (e: KeyboardEvent): void => {
+    if (e.repeat && ['Space', 'KeyQ', 'KeyE', 'Escape', 'KeyP'].includes(e.code)) return;
+    this.audio.unlock();
+    this.keys.add(e.code);
+
+    if (e.code === 'Escape' || e.code === 'KeyP') {
+      if (this.phase === 'playing') this.setPaused(true);
+      else if (this.phase === 'paused') this.setPaused(false);
+    }
+    if (this.phase === 'playing') {
+      if (e.code === 'Space') {
+        e.preventDefault();
+        this.tryPlayerDodge();
+      } else if (e.code === 'KeyQ') {
+        this.tryPlayerSpecial();
+      } else if (e.code === 'KeyE') {
+        this.tryPlayerCoop();
+      }
+    }
+  };
+
+  private handleKeyUp = (e: KeyboardEvent): void => {
+    this.keys.delete(e.code);
+  };
+
+  private handlePointerMove = (e: PointerEvent): void => {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    _mouseNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+    _mouseNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+    _raycaster.setFromCamera(_mouseNdc, this.camera);
+    _raycaster.ray.intersectPlane(_groundPlane, this.aimPoint);
+  };
+
+  private handlePointerDown = (e: PointerEvent): void => {
+    this.audio.unlock();
+    this.handlePointerMove(e);
+    if (this.phase !== 'playing') return;
+    if (e.button === 0) {
+      this.mouseDownLeft = true;
+      this.tryPlayerPrimary();
+    } else if (e.button === 2) {
+      this.mouseDownRight = true;
+      this.rightClickTime = this.simTime;
+      if (this.selectedHero === 'captain') {
+        this.playerBlockHeld = true;
+      } else {
+        this.tryPlayerSecondary();
+      }
+    }
+  };
+
+  private handlePointerUp = (e: PointerEvent): void => {
+    if (e.button === 0) {
+      this.mouseDownLeft = false;
+    } else if (e.button === 2) {
+      this.mouseDownRight = false;
+      if (this.phase === 'playing' && this.selectedHero === 'captain') {
+        const held = this.simTime - this.rightClickTime;
+        this.playerBlockHeld = false;
+        this.playerBlocking = false;
+        if (held < 0.28) {
+          this.tryPlayerSecondary();
+        }
+      }
+    }
+  };
+
+  // --- Public API for React UI ---
+  public openHeroSelect(): void {
+    this.audio.unlock();
+    this.phase = 'select';
+    this.showcaseGroup.visible = true;
+    this.clearCombatEntities();
+    this.emitSnapshot(true);
+  }
+
+  public selectHero(heroId: HeroId): void {
+    this.audio.unlock();
+    this.selectedHero = heroId;
+    this.audio.lightHit();
+    this.emitSnapshot(true);
+  }
+
+  public startMatch(heroId?: HeroId): void {
+    this.audio.unlock();
+    if (heroId) this.selectedHero = heroId;
+    this.showcaseGroup.visible = false;
+    this.resetMatchState();
+    this.beginStage('loki', false);
+    this.emitSnapshot(true);
+  }
+
+  public restartMatch(): void {
+    this.startMatch(this.selectedHero);
+  }
+
+  public returnToSelect(): void {
+    this.clearCombatEntities();
+    this.phase = 'select';
+    this.showcaseGroup.visible = true;
+    this.loadArena('loki');
+    this.emitSnapshot(true);
+  }
+
+  public setPaused(paused: boolean): void {
+    if (paused && this.phase === 'playing') {
+      this.previousPhase = this.phase;
+      this.phase = 'paused';
+      this.emitSnapshot(true);
+    } else if (!paused && this.phase === 'paused') {
+      this.phase = this.previousPhase;
+      this.lastTs = performance.now();
+      this.emitSnapshot(true);
+    }
+  }
+
+  public setMuted(muted: boolean): void {
+    this.audio.setMuted(muted);
+    this.emitSnapshot(true);
+  }
+
+  public setVolume(v: number): void {
+    this.audio.setVolume(v);
+    this.emitSnapshot(true);
+  }
+
+  public setGraphicsQuality(q: GraphicsQuality): void {
+    this.config.graphicsQuality = q;
+    const pr =
+      this.isSoftwareGl || q === 'low'
+        ? 1
+        : q === 'medium'
+          ? Math.min(window.devicePixelRatio || 1, 1.5)
+          : Math.min(window.devicePixelRatio || 1, 2);
+    this.renderer.setPixelRatio(pr);
+    const shadows = !this.isSoftwareGl && q !== 'low';
+    this.renderer.shadowMap.enabled = shadows;
+    this.keyLight.castShadow = shadows;
+    this.emitSnapshot(true);
+  }
+
+  public updateConfig(patch: Partial<GameConfig>): void {
+    this.config = cloneConfig({
+      ...this.config,
+      ...patch,
+      novelty: {
+        ...this.config.novelty,
+        ...(patch.novelty ?? {}),
+      },
+    });
+    if (patch.graphicsQuality) {
+      this.setGraphicsQuality(patch.graphicsQuality);
+    }
+    this.emitSnapshot(true);
+  }
+
+  public jumpToStage(stage: StageId): void {
+    this.audio.unlock();
+    if (this.phase === 'title' || this.phase === 'select' || this.phase === 'victory' || this.phase === 'defeat') {
+      this.resetMatchState();
+      this.showcaseGroup.visible = false;
+    }
+    this.stagesCleared = STAGE_ORDER.indexOf(stage);
+    this.beginStage(stage, stage === 'doom');
+    this.emitSnapshot(true);
+  }
+
+  public triggerTouchAction(action: 'primary' | 'secondary' | 'dodge' | 'special' | 'coop'): void {
+    this.audio.unlock();
+    if (this.phase !== 'playing') return;
+    if (action === 'primary') this.tryPlayerPrimary();
+    if (action === 'secondary') this.tryPlayerSecondary();
+    if (action === 'dodge') this.tryPlayerDodge();
+    if (action === 'special') this.tryPlayerSpecial();
+    if (action === 'coop') this.tryPlayerCoop();
+  }
+
+  private resetMatchState(): void {
+    this.matchElapsed = 0;
+    this.stagesCleared = 0;
+    this.summary = null;
+    this.telemetry = createTelemetry();
+    this.hasMovedTutorial = false;
+    this.hasAttackedTutorial = false;
+    this.hasDodgedTutorial = false;
+    this.doomAdaptation = 'none';
+    this.doomAdaptationRemaining = 0;
+    this.doomAdaptationsTriggered = 0;
+    this.coopStrikesLanded = 0;
+    this.resonanceActive = false;
+    this.resonanceRemaining = 0;
+    this.resonanceMeter = 0;
+    this.aiSnapshot = null;
+
+    const h = HEROES[this.selectedHero];
+    this.playerMaxHp = h.maxHp;
+    this.playerHp = h.maxHp;
+    this.playerMaxResource = h.maxResource;
+    this.playerResource = h.maxResource;
+    this.cooldowns = { primary: 0, secondary: 0, dodge: 0, special: 0, coop: 0 };
+  }
+
+  private loadArena(stage: StageId): void {
+    if (this.currentArena) {
+      this.scene.remove(this.currentArena.group);
+      disposeArena(this.currentArena);
+    }
+    const arena = buildArena(stage, this.textures);
+    this.currentArena = arena;
+    this.scene.add(arena.group);
+
+    this.scene.background = new THREE.Color(arena.skyColor);
+    this.scene.fog = new THREE.FogExp2(arena.fogColor, arena.fogDensity);
+    this.keyLight.color.setHex(arena.keyColor);
+    this.keyLight.intensity = arena.keyIntensity;
+    this.hemiLight.color.setHex(arena.hemiSky);
+    this.hemiLight.groundColor.setHex(arena.hemiGround);
+    this.hemiLight.intensity = arena.hemiIntensity;
+    this.rimLight.color.setHex(arena.rimColor);
+  }
+
+  private clearCombatEntities(): void {
+    if (this.playerModel) {
+      this.scene.remove(this.playerModel.root);
+      disposeCharacter(this.playerModel);
+      this.playerModel = null;
+    }
+    if (this.bossModel) {
+      this.scene.remove(this.bossModel.root);
+      disposeCharacter(this.bossModel);
+      this.bossModel = null;
+    }
+    this.removeCompanion();
+    this.minions.forEach((m) => this.scene.remove(m.group));
+    this.minions = [];
+    this.illusions.forEach((il) => {
+      this.scene.remove(il.model.root);
+      disposeCharacter(il.model);
+    });
+    this.illusions = [];
+    this.projectiles.forEach((p) => {
+      this.scene.remove(p.mesh);
+      (p.mesh.material as THREE.Material).dispose();
+    });
+    this.projectiles = [];
+    this.hazards.forEach((hz) => {
+      this.scene.remove(hz.mesh);
+      (hz.mesh.material as THREE.Material).dispose();
+    });
+    this.hazards = [];
+    this.coopNodes.forEach((n) => this.scene.remove(n.group));
+    this.coopNodes = [];
+    this.vfx.clear();
+  }
+
+  private removeCompanion(): void {
+    if (this.companionModel) {
+      this.scene.remove(this.companionModel.root);
+      disposeCharacter(this.companionModel);
+      this.companionModel = null;
+    }
+    this.companionHeroId = null;
+    this.aiSnapshot = null;
+    this.companionDowned = false;
+    this.companionReviveProgress = 0;
+  }
+
+  private beginStage(stage: StageId, withFracture = false): void {
+    this.clearCombatEntities();
+    this.stage = stage;
+    this.loadArena(stage);
+
+    const v = VILLAINS[stage];
+    // Player spawn & partial heal between solo battles for tight boss-rush pacing
+    this.playerX = 0;
+    this.playerZ = 10.5;
+    this.playerYaw = Math.PI;
+    if (stage !== 'loki') {
+      this.playerHp = Math.min(this.playerMaxHp, this.playerHp + Math.round(this.playerMaxHp * 0.36));
+      this.playerResource = this.playerMaxResource;
+    }
+    this.playerModel = buildHeroModel(this.selectedHero, this.textures.contactShadow, this.textures.runeRing);
+    this.playerModel.root.position.set(this.playerX, 0, this.playerZ);
+    this.scene.add(this.playerModel.root);
+
+    // Boss spawn scaled by difficulty
+    this.bossX = 0;
+    this.bossZ = -8;
+    this.bossYaw = 0;
+    this.bossMaxHp = Math.round(v.maxHp * this.config.difficulty);
+    this.bossHp = this.bossMaxHp;
+    this.bossShieldActive = stage === 'ultron' || (stage === 'doom' && this.config.novelty.dualResonanceEnabled);
+    this.bossShieldMaxHp = stage === 'ultron' ? 180 : stage === 'doom' ? 260 : 0;
+    this.bossShieldHp = this.bossShieldMaxHp;
+    this.bossAttackTimer = 1.6;
+    this.bossSpecialTimer = stage === 'doom' ? 4.2 : 4.8;
+    this.bossTeleportTimer = 6.5;
+    this.bossStaggerTimer = 0;
+    this.bossTelegraphTimer = 0;
+    this.bossModel = buildBossModel(stage, this.textures.contactShadow, this.textures.runeRing);
+    this.bossModel.root.position.set(this.bossX, 0, this.bossZ);
+    this.scene.add(this.bossModel.root);
+
+    // Minions per stage
+    if (stage === 'loki') {
+      this.spawnMinions(stage, v.minionCount, v.minionHp);
+      this.spawnLokiIllusions();
+    } else if (stage === 'ultron') {
+      this.spawnMinions(stage, v.minionCount, v.minionHp);
+    } else if (stage === 'thanos') {
+      this.spawnMinions(stage, v.minionCount, v.minionHp);
+    }
+
+    // Hard Competition Rule: AI companion strictly arrives ONLY on Doctor Doom!
+    if (isCompanionAllowed(stage)) {
+      this.spawnCompanionForDoom();
+      this.spawnCoopNodes();
+      this.resonanceActive = false;
+      this.resonanceRemaining = 0;
+      this.resonanceMeter = 0.25;
+      this.coopStrikesLanded = 0;
+      this.doomAdaptation = 'none';
+      this.doomAdaptTimer = 9;
+    } else {
+      this.removeCompanion();
+    }
+
+    this.audio.portalOpen();
+    this.vfx.spawnShockwave(0, -8, Number(v.accentHex.replace('#', '0x')), 1.2, 8.5, 0.7);
+
+    if (withFracture) {
+      this.phase = 'fracture';
+      this.fractureTimer = 2.4;
+      this.audio.companionArrival();
+    } else {
+      this.phase = 'intro';
+      this.introTimer = stage === 'loki' ? 1.8 : 1.75;
+    }
+    this.showBanner(v.introLine, stage === 'doom' ? 'coop' : 'neutral', 3.4);
+  }
+
+  private spawnCompanionForDoom(): void {
+    const profile = buildCombatProfile(this.telemetry);
+    const chosenId = this.config.novelty.combatMemoryEnabled
+      ? pickCompanionHero(this.selectedHero, profile.recommendedRole)
+      : HERO_LIST.find((id) => id !== this.selectedHero) ?? 'captain';
+
+    this.companionHeroId = chosenId;
+    const heroDef = HEROES[chosenId];
+    this.companionMaxHp = Math.round(heroDef.maxHp * 1.18);
+    this.companionHp = this.companionMaxHp;
+    this.companionResource = 100;
+    this.companionDowned = false;
+    this.companionReviveProgress = 0;
+    this.companionX = -5.5;
+    this.companionZ = 7.5;
+    this.companionAttackCd = 0.6;
+    this.companionSpecialCd = 2.5;
+    this.companionCoopCd = 2.0;
+    this.companionDodgeCd = 0;
+
+    this.companionModel = buildHeroModel(chosenId, this.textures.contactShadow, this.textures.runeRing);
+    this.companionModel.root.position.set(this.companionX, 0, this.companionZ);
+    this.scene.add(this.companionModel.root);
+
+    this.vfx.spawnShockwave(this.companionX, this.companionZ, 0x38bdf8, 0.8, 7.5, 0.7);
+    this.vfx.spawnBurst(this.companionX, 1.4, this.companionZ, 0x38bdf8, 22, 9, 1.1, 8);
+  }
+
+  private spawnCoopNodes(): void {
+    this.coopNodes.forEach((n) => this.scene.remove(n.group));
+    this.coopNodes = [];
+    const positions: [number, number][] = [
+      [-11.5, -2.5],
+      [11.5, -2.5],
+      [0, -13.5],
+    ];
+    positions.forEach(([x, z], idx) => {
+      const built = buildCoopNodeModel(this.textures.runeRing);
+      built.group.position.set(x, 0, z);
+      this.scene.add(built.group);
+      this.coopNodes.push({
+        id: `node_${idx + 1}`,
+        group: built.group,
+        crystal: built.crystal,
+        ring: built.ring,
+        material: built.material,
+        x,
+        z,
+        hp: 105,
+        maxHp: 105,
+        active: true,
+        destabilized: false,
+      });
+    });
+  }
+
+  private spawnMinions(stage: StageId, count: number, hp: number): void {
+    for (let i = 0; i < count; i++) {
+      const angle = (i / Math.max(1, count)) * Math.PI * 2 + 0.6;
+      const dist = 7.5 + (i % 2) * 3;
+      const mx = Math.cos(angle) * dist;
+      const mz = Math.sin(angle) * dist - 4;
+      const group = buildMinionModel(stage, this.textures.contactShadow);
+      group.position.set(mx, 0, mz);
+      this.scene.add(group);
+      this.minions.push({
+        group,
+        x: mx,
+        z: mz,
+        hp: Math.round(hp * this.config.difficulty),
+        maxHp: Math.round(hp * this.config.difficulty),
+        attackCooldown: 1.5 + i * 0.7,
+        hitFlash: 0,
+        orbitAngle: angle,
+      });
+    }
+  }
+
+  private spawnLokiIllusions(): void {
+    this.illusions.forEach((il) => {
+      this.scene.remove(il.model.root);
+      disposeCharacter(il.model);
+    });
+    this.illusions = [];
+    for (let i = 0; i < 2; i++) {
+      const angle = Math.random() * Math.PI * 2;
+      const r = 6.5 + Math.random() * 5;
+      const x = Math.cos(angle) * r;
+      const z = Math.sin(angle) * r - 2;
+      const model = buildBossModel('loki', this.textures.contactShadow, this.textures.runeRing, true);
+      model.root.position.set(x, 0, z);
+      this.scene.add(model.root);
+      this.vfx.spawnBurst(x, 1.5, z, 0x10b981, 14, 6, 0.9, 6);
+      this.illusions.push({ model, x, z, attackCooldown: 2.0 + i * 0.8, life: 16 });
+    }
+  }
+
+  private showBanner(text: string, tone: 'neutral' | 'warn' | 'coop' | 'hit', duration = 2.4): void {
+    this.bannerText = text;
+    this.bannerTone = tone;
+    this.bannerTimer = duration;
+  }
+
+  // --- Combat Actions ---
+  private getAimDir(): { dx: number; dz: number } {
+    let dx = this.aimPoint.x - this.playerX;
+    let dz = this.aimPoint.z - this.playerZ;
+    const len = Math.hypot(dx, dz);
+    if (len < 0.1) {
+      return { dx: Math.sin(this.playerYaw), dz: Math.cos(this.playerYaw) };
+    }
+    return { dx: dx / len, dz: dz / len };
+  }
+
+  private tryPlayerPrimary(): void {
+    const hero = HEROES[this.selectedHero];
+    const spec = hero.abilities.primary;
+    if (this.cooldowns.primary > 0 || this.playerResource < spec.resourceCost) return;
+
+    this.hasAttackedTutorial = true;
+    this.cooldowns.primary = spec.cooldown * this.config.cooldownMult;
+    this.playerResource = Math.max(0, this.playerResource - spec.resourceCost);
+    this.playerAnimTimer = 0.24;
+    recordAttack(this.telemetry, spec.category, false);
+
+    const { dx, dz } = this.getAimDir();
+    this.playerYaw = Math.atan2(dx, dz);
+    const dmg = Math.round(spec.damage * this.config.heroDamageMult);
+
+    if (this.selectedHero === 'ironman') {
+      this.audio.repulsor();
+      this.spawnProjectile(
+        this.playerX + dx * 0.9,
+        1.35,
+        this.playerZ + dz * 0.9,
+        dx * 28,
+        dz * 28,
+        0.58,
+        dmg,
+        0.95,
+        'player',
+        0x38bdf8,
+        false,
+        false
+      );
+      this.vfx.spawnBurst(this.playerX + dx * 1.1, 1.35, this.playerZ + dz * 1.1, 0x38bdf8, 5, 4, 0.5, 4);
+    } else if (this.selectedHero === 'captain') {
+      this.audio.lightHit();
+      this.performMeleeArc(this.playerX, this.playerZ, dx, dz, spec.range, dmg, 0x60a5fa, false, false);
+    } else {
+      this.audio.hammerSwing();
+      this.playerResource = Math.min(this.playerMaxResource, this.playerResource + 14); // builds Storm Charge!
+      this.performMeleeArc(this.playerX, this.playerZ, dx, dz, spec.range, dmg, 0xfacc15, false, false);
+    }
+  }
+
+  private tryPlayerSecondary(): void {
+    const hero = HEROES[this.selectedHero];
+    const spec = hero.abilities.secondary;
+    if (this.cooldowns.secondary > 0 || this.playerResource < spec.resourceCost) return;
+
+    this.hasAttackedTutorial = true;
+    this.cooldowns.secondary = spec.cooldown * this.config.cooldownMult;
+    this.playerResource = Math.max(0, this.playerResource - spec.resourceCost);
+    this.playerAnimTimer = 0.34;
+    recordAttack(this.telemetry, spec.category, true);
+
+    const { dx, dz } = this.getAimDir();
+    this.playerYaw = Math.atan2(dx, dz);
+    const dmg = Math.round(spec.damage * this.config.heroDamageMult);
+
+    if (this.selectedHero === 'ironman') {
+      this.audio.repulsor();
+      [-0.22, 0, 0.22].forEach((spread) => {
+        const a = Math.atan2(dz, dx) + spread;
+        this.spawnProjectile(
+          this.playerX + Math.cos(a) * 0.9,
+          1.45,
+          this.playerZ + Math.sin(a) * 0.9,
+          Math.cos(a) * 24,
+          Math.sin(a) * 24,
+          0.7,
+          Math.round(dmg * 0.56),
+          1.0,
+          'player',
+          0xf59e0b,
+          false,
+          true
+        );
+      });
+    } else if (this.selectedHero === 'captain') {
+      this.audio.shieldThrow();
+      this.spawnProjectile(
+        this.playerX + dx * 0.9,
+        1.25,
+        this.playerZ + dz * 0.9,
+        dx * 25,
+        dz * 25,
+        0.78,
+        dmg,
+        1.2,
+        'player',
+        0xef4444,
+        false,
+        true,
+        true
+      );
+    } else {
+      this.audio.thunderStrike();
+      this.spawnProjectile(
+        this.playerX + dx * 0.9,
+        1.4,
+        this.playerZ + dz * 0.9,
+        dx * 26,
+        dz * 26,
+        0.85,
+        dmg,
+        0.8,
+        'player',
+        0x38bdf8,
+        false,
+        true
+      );
+      _v1.set(this.playerX, 1.35, this.playerZ);
+      _v2.set(this.playerX + dx * 10, 1.35, this.playerZ + dz * 10);
+      this.vfx.spawnBeam(_v1, _v2, 0x38bdf8, 0.42, 0.2);
+    }
+  }
+
+  private tryPlayerDodge(): void {
+    const hero = HEROES[this.selectedHero];
+    const spec = hero.abilities.dodge;
+    if (this.playerDodgeCooldown > 0 || this.playerResource < spec.resourceCost) return;
+
+    this.hasDodgedTutorial = true;
+    this.playerResource = Math.max(0, this.playerResource - spec.resourceCost);
+    this.playerDodgeCooldown = spec.cooldown * this.config.cooldownMult;
+    this.cooldowns.dodge = this.playerDodgeCooldown;
+    this.playerDodgeTimer = hero.dodgeDuration;
+
+    let mx = 0;
+    let mz = 0;
+    if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) mz -= 1;
+    if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) mz += 1;
+    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) mx -= 1;
+    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) mx += 1;
+    if (mx === 0 && mz === 0) {
+      const aim = this.getAimDir();
+      mx = aim.dx;
+      mz = aim.dz;
+    } else {
+      const l = Math.hypot(mx, mz);
+      mx /= l;
+      mz /= l;
+    }
+
+    const speed = hero.dodgeDistance / hero.dodgeDuration;
+    this.playerDodgeVx = mx * speed;
+    this.playerDodgeVz = mz * speed;
+
+    // Classify dodge direction relative to boss for Adaptive Doom telemetry
+    const dir: DodgeDirection =
+      Math.abs(mx) > Math.abs(mz) ? (mx < 0 ? 'left' : 'right') : mz < 0 ? 'forward' : 'back';
+    recordDodge(this.telemetry, dir);
+
+    this.audio.dodge();
+    this.vfx.spawnBurst(this.playerX, 0.8, this.playerZ, 0xe2e8f0, 10, 5.5, 0.65, 6);
+  }
+
+  private tryPlayerSpecial(): void {
+    const hero = HEROES[this.selectedHero];
+    const spec = hero.abilities.special;
+    if (this.cooldowns.special > 0 || this.playerResource < spec.resourceCost) return;
+
+    this.hasAttackedTutorial = true;
+    this.cooldowns.special = spec.cooldown * this.config.cooldownMult;
+    this.playerResource = Math.max(0, this.playerResource - spec.resourceCost);
+    this.playerAnimTimer = 0.45;
+    recordAttack(this.telemetry, 'special', true);
+
+    const { dx, dz } = this.getAimDir();
+    this.playerYaw = Math.atan2(dx, dz);
+    const dmg = Math.round(spec.damage * this.config.heroDamageMult);
+    this.shakeStrength = Math.max(this.shakeStrength, 0.42);
+    this.hitStopTimer = 0.045;
+
+    if (this.selectedHero === 'ironman') {
+      this.audio.unibeam();
+      _v1.set(this.playerX + dx * 0.6, 1.38, this.playerZ + dz * 0.6);
+      _v2.set(this.playerX + dx * 18, 1.38, this.playerZ + dz * 18);
+      this.vfx.spawnBeam(_v1, _v2, 0x38bdf8, 0.9, 0.38);
+      this.vfx.spawnBeam(_v1, _v2, 0xffffff, 0.42, 0.28);
+      this.performLineHit(this.playerX, this.playerZ, dx, dz, 18.5, 1.9, dmg, true, false);
+    } else if (this.selectedHero === 'captain') {
+      this.audio.heavyHit();
+      this.vfx.spawnShockwave(this.playerX, this.playerZ, 0x3b82f6, 1.0, spec.range + 1.4, 0.45);
+      this.vfx.spawnBurst(this.playerX, 0.7, this.playerZ, 0x60a5fa, 22, 9, 1.0, 12);
+      this.performAreaHit(this.playerX, this.playerZ, spec.range + 0.8, dmg, true, false);
+    } else {
+      this.audio.thunderStrike();
+      const tx = this.aimPoint.x;
+      const tz = this.aimPoint.z;
+      const cx = Math.hypot(tx, tz) > ARENA_RADIUS ? (tx / Math.hypot(tx, tz)) * ARENA_RADIUS : tx;
+      const cz = Math.hypot(tx, tz) > ARENA_RADIUS ? (tz / Math.hypot(tx, tz)) * ARENA_RADIUS : tz;
+      _v1.set(cx, 18, cz);
+      _v2.set(cx, 0.4, cz);
+      this.vfx.spawnBeam(_v1, _v2, 0x7dd3fc, 1.25, 0.36);
+      this.vfx.spawnShockwave(cx, cz, 0xfacc15, 0.8, spec.range, 0.5);
+      this.vfx.spawnBurst(cx, 1.0, cz, 0x38bdf8, 28, 11, 1.1, 14);
+      this.performAreaHit(cx, cz, spec.range, dmg, true, false);
+    }
+  }
+
+  private tryPlayerCoop(): void {
+    const hero = HEROES[this.selectedHero];
+    const spec = hero.abilities.coop;
+    if (this.cooldowns.coop > 0 || this.playerResource < spec.resourceCost) return;
+
+    this.cooldowns.coop = spec.cooldown * this.config.cooldownMult;
+    this.playerResource = Math.max(0, this.playerResource - spec.resourceCost);
+    this.playerAnimTimer = 0.38;
+    recordAttack(this.telemetry, 'coop', true);
+
+    const dmg = Math.round(spec.damage * this.config.heroDamageMult);
+    this.audio.resonanceTrigger();
+    this.vfx.spawnShockwave(this.playerX, this.playerZ, 0xfacc15, 0.8, 7.5, 0.5);
+
+    if (this.stage === 'doom') {
+      // Overload nearby nodes OR detonate Dual Resonance beam between hero & AI ally!
+      this.coopNodes.forEach((n) => {
+        if (n.active && Math.hypot(n.x - this.playerX, n.z - this.playerZ) <= 9.5) {
+          this.damageCoopNode(n, 70, 'player');
+        }
+      });
+
+      if (this.companionModel && !this.companionDowned) {
+        _v1.set(this.playerX, 1.3, this.playerZ);
+        _v2.set(this.companionX, 1.3, this.companionZ);
+        this.vfx.spawnBeam(_v1, _v2, 0xfacc15, 0.5, 0.42);
+      }
+
+      if (this.resonanceActive || this.activeNodeCount() === 0 || this.resonanceMeter >= 0.7) {
+        if (!this.resonanceActive) this.activateDualResonance('Player Resonance Pulse!');
+        this.damageBoss(dmg, 'player', true, true);
+        this.vfx.spawnBurst(this.bossX, 1.8, this.bossZ, 0xfacc15, 24, 10, 1.1, 10);
+      } else {
+        this.damageBoss(Math.round(dmg * 0.4), 'player', true, true);
+        this.resonanceMeter = Math.min(1, this.resonanceMeter + 0.25);
+        this.showBanner('Disable the green pylons with your AI ally to shatter Doom’s armor!', 'coop', 2.4);
+      }
+    } else {
+      // On solo fights E works as a crisp tactical stagger burst
+      this.performAreaHit(this.playerX, this.playerZ, 7.0, Math.round(dmg * 0.65), true, false);
+    }
+  }
+
+  private performMeleeArc(
+    ox: number,
+    oz: number,
+    dx: number,
+    dz: number,
+    range: number,
+    damage: number,
+    color: number,
+    isSpecial: boolean,
+    isCoop: boolean
+  ): void {
+    this.vfx.spawnShockwave(ox + dx * 1.4, oz + dz * 1.4, color, 0.6, range * 0.88, 0.22);
+    // Check boss
+    const bd = Math.hypot(this.bossX - ox, this.bossZ - oz);
+    if (bd <= range + BOSS_HIT_RADIUS) {
+      const dot = ((this.bossX - ox) * dx + (this.bossZ - oz) * dz) / Math.max(0.001, bd);
+      if (dot > -0.15 || bd < 2.5) {
+        this.damageBoss(damage, 'player', isSpecial, isCoop);
+      }
+    }
+    // Check illusions
+    for (let i = this.illusions.length - 1; i >= 0; i--) {
+      const il = this.illusions[i];
+      if (Math.hypot(il.x - ox, il.z - oz) <= range + 1.1) {
+        this.destroyIllusion(i);
+      }
+    }
+    // Check minions
+    for (let i = this.minions.length - 1; i >= 0; i--) {
+      const m = this.minions[i];
+      if (Math.hypot(m.x - ox, m.z - oz) <= range + MINION_HIT_RADIUS) {
+        this.damageMinion(i, damage, 'player', isSpecial);
+      }
+    }
+    // Check Doom coop nodes
+    for (const n of this.coopNodes) {
+      if (n.active && Math.hypot(n.x - ox, n.z - oz) <= range + 1.2) {
+        this.damageCoopNode(n, damage, 'player');
+      }
+    }
+  }
+
+  private performAreaHit(
+    cx: number,
+    cz: number,
+    radius: number,
+    damage: number,
+    isSpecial: boolean,
+    isCoop: boolean
+  ): void {
+    if (Math.hypot(this.bossX - cx, this.bossZ - cz) <= radius + BOSS_HIT_RADIUS) {
+      this.damageBoss(damage, 'player', isSpecial, isCoop);
+    }
+    for (let i = this.illusions.length - 1; i >= 0; i--) {
+      if (Math.hypot(this.illusions[i].x - cx, this.illusions[i].z - cz) <= radius + 0.9) {
+        this.destroyIllusion(i);
+      }
+    }
+    for (let i = this.minions.length - 1; i >= 0; i--) {
+      if (Math.hypot(this.minions[i].x - cx, this.minions[i].z - cz) <= radius + MINION_HIT_RADIUS) {
+        this.damageMinion(i, damage, 'player', isSpecial);
+      }
+    }
+    for (const n of this.coopNodes) {
+      if (n.active && Math.hypot(n.x - cx, n.z - cz) <= radius + 1.1) {
+        this.damageCoopNode(n, damage, 'player');
+      }
+    }
+  }
+
+  private performLineHit(
+    ox: number,
+    oz: number,
+    dx: number,
+    dz: number,
+    length: number,
+    halfWidth: number,
+    damage: number,
+    isSpecial: boolean,
+    isCoop: boolean
+  ): void {
+    const check = (tx: number, tz: number, extra: number): boolean => {
+      const vx = tx - ox;
+      const vz = tz - oz;
+      const proj = vx * dx + vz * dz;
+      if (proj < -0.5 || proj > length + extra) return false;
+      const perp = Math.abs(vx * -dz + vz * dx);
+      return perp <= halfWidth + extra;
+    };
+    if (check(this.bossX, this.bossZ, BOSS_HIT_RADIUS)) {
+      this.damageBoss(damage, 'player', isSpecial, isCoop);
+    }
+    for (let i = this.illusions.length - 1; i >= 0; i--) {
+      if (check(this.illusions[i].x, this.illusions[i].z, 0.9)) this.destroyIllusion(i);
+    }
+    for (let i = this.minions.length - 1; i >= 0; i--) {
+      if (check(this.minions[i].x, this.minions[i].z, MINION_HIT_RADIUS)) {
+        this.damageMinion(i, damage, 'player', isSpecial);
+      }
+    }
+    for (const n of this.coopNodes) {
+      if (n.active && check(n.x, n.z, 1.1)) this.damageCoopNode(n, damage, 'player');
+    }
+  }
+
+  private destroyIllusion(index: number): void {
+    const il = this.illusions[index];
+    this.vfx.spawnBurst(il.x, 1.5, il.z, 0x10b981, 18, 7, 0.9, 8);
+    this.scene.remove(il.model.root);
+    disposeCharacter(il.model);
+    this.illusions.splice(index, 1);
+    this.audio.lightHit();
+    this.showBanner('Illusion shattered — strike the real Loki!', 'neutral', 1.6);
+  }
+
+  private damageMinion(index: number, damage: number, source: 'player' | 'companion', isAbility: boolean): void {
+    const m = this.minions[index];
+    m.hp -= damage;
+    m.hitFlash = 0.16;
+    this.vfx.spawnBurst(m.x, 1.2, m.z, 0xf97316, 10, 6, 0.65, 10);
+    if (source === 'player') recordHit(this.telemetry, damage, isAbility);
+    else this.telemetry.companionDamageDealt += damage;
+
+    if (m.hp <= 0) {
+      this.audio.heavyHit();
+      this.vfx.spawnBurst(m.x, 1.2, m.z, 0xfef08a, 18, 9, 0.9, 12);
+      this.scene.remove(m.group);
+      this.minions.splice(index, 1);
+      if (this.stage === 'ultron' && this.bossShieldActive) {
+        this.bossShieldHp = Math.max(0, this.bossShieldHp - 65);
+        if (this.bossShieldHp <= 0) {
+          this.bossShieldActive = false;
+          this.bossStaggerTimer = 2.0;
+          this.showBanner('Ultron’s kinetic barrier collapsed!', 'coop', 2.2);
+          this.audio.resonanceTrigger();
+        }
+      }
+    }
+  }
+
+  private damageCoopNode(node: CoopNodeEntity, damage: number, source: 'player' | 'companion'): void {
+    if (!node.active) return;
+    node.hp -= damage;
+    this.vfx.spawnBurst(node.x, 2.2, node.z, 0x4ade80, 12, 6, 0.75, 10);
+    if (source === 'player') recordHit(this.telemetry, damage * 0.4, false);
+    else this.telemetry.companionDamageDealt += Math.round(damage * 0.4);
+
+    if (node.hp <= 0) {
+      node.active = false;
+      node.destabilized = true;
+      node.crystal.visible = false;
+      node.ring.visible = false;
+      node.material.emissiveIntensity = 0.1;
+      if (source === 'companion') this.telemetry.companionNodesDisabled += 1;
+      this.audio.shieldImpact();
+      this.vfx.spawnShockwave(node.x, node.z, 0x4ade80, 0.7, 6.2, 0.55);
+      this.resonanceMeter = Math.min(1, this.resonanceMeter + 0.34);
+
+      if (this.activeNodeCount() === 0) {
+        this.activateDualResonance('All pylons down — Dual Resonance OPEN!');
+      } else {
+        this.showBanner(`${this.activeNodeCount()} arcane pylon(s) remaining`, 'coop', 1.8);
+      }
+    }
+  }
+
+  private activeNodeCount(): number {
+    return this.coopNodes.filter((n) => n.active).length;
+  }
+
+  private activateDualResonance(message: string): void {
+    if (this.resonanceActive) return;
+    this.resonanceActive = true;
+    this.resonanceRemaining = this.config.coopWindowDuration;
+    this.bossShieldActive = false;
+    this.bossStaggerTimer = Math.max(this.bossStaggerTimer, 1.3);
+    this.resonanceMeter = 1;
+    this.audio.resonanceTrigger();
+    this.vfx.spawnShockwave(this.bossX, this.bossZ, 0xfacc15, 1.2, 11, 0.65);
+    this.showBanner(message, 'coop', 3.2);
+  }
+
+  private damageBoss(
+    rawDamage: number,
+    source: 'player' | 'companion',
+    isAbility: boolean,
+    isCoopAbility: boolean
+  ): void {
+    if (this.phase !== 'playing' || !this.bossModel) return;
+
+    // Ultron kinetic shield
+    if (this.stage === 'ultron' && this.bossShieldActive) {
+      const shieldDmg = isAbility ? rawDamage * 1.15 : rawDamage * 0.45;
+      this.bossShieldHp = Math.max(0, this.bossShieldHp - shieldDmg);
+      this.audio.shieldDeflect();
+      this.vfx.spawnBurst(this.bossX, 1.9, this.bossZ, 0xef4444, 10, 6, 0.7, 6);
+      if (this.bossShieldHp <= 0) {
+        this.bossShieldActive = false;
+        this.bossStaggerTimer = 2.0;
+        this.audio.resonanceTrigger();
+        this.showBanner('Barrier shattered — attack Ultron!', 'coop', 2.0);
+      }
+      return;
+    }
+
+    // Doctor Doom adaptive projectile ward
+    let effectiveRaw = rawDamage;
+    if (this.stage === 'doom' && this.doomAdaptation === 'projectile_ward' && source === 'player' && !isCoopAbility && !this.resonanceActive) {
+      if (this.selectedHero === 'ironman') effectiveRaw *= 0.65;
+    }
+
+    // Doctor Doom cooperative Dual Resonance damage validation!
+    if (this.stage === 'doom') {
+      const result = validateDoomDamage({
+        rawDamage: effectiveRaw,
+        currentHp: this.bossHp,
+        maxHp: this.bossMaxHp,
+        source,
+        isResonanceActive: this.resonanceActive,
+        isCoopAbility,
+        shieldActive: this.bossShieldActive,
+        coopStrikesLanded: this.coopStrikesLanded,
+        requiredCoopStrikes: this.requiredCoopStrikes,
+        dualResonanceEnabled: this.config.novelty.dualResonanceEnabled,
+      });
+
+      if (result.blockedBySoloLock) {
+        this.bossSoloBlockedFlash = 0.75;
+        this.audio.shieldDeflect();
+        this.vfx.spawnBurst(this.bossX, 2.0, this.bossZ, 0x22c55e, 10, 5, 0.7, 4);
+        if (this.activeNodeCount() > 0 && this.bannerTimer <= 0.4) {
+          this.showBanner('Solo damage deflected — break pylons or trigger E with ally!', 'warn', 2.0);
+        }
+      }
+
+      if (result.wasCoopStrike && source === 'player') {
+        this.coopStrikesLanded += 1;
+        this.telemetry.coopAttacksCompleted += 1;
+        this.shakeStrength = Math.max(this.shakeStrength, 0.46);
+        this.hitStopTimer = 0.05;
+        this.vfx.spawnBurst(this.bossX, 2.1, this.bossZ, 0xfacc15, 22, 10, 1.0, 8);
+      }
+
+      this.bossHp = Math.max(0, this.bossHp - result.allowedDamage);
+      if (source === 'player') recordHit(this.telemetry, result.allowedDamage, isAbility);
+      else this.telemetry.companionDamageDealt += result.allowedDamage;
+      this.bossModel.hitFlashTimer = 0.14;
+      this.audio.heavyHit();
+
+      if (this.bossHp <= 0) {
+        this.handleBossDefeated();
+      }
+      return;
+    }
+
+    // Standard solo bosses (Loki, Ultron, Thanos)
+    this.bossHp = Math.max(0, this.bossHp - effectiveRaw);
+    this.bossModel.hitFlashTimer = 0.14;
+    if (source === 'player') recordHit(this.telemetry, effectiveRaw, isAbility);
+    this.vfx.spawnBurst(this.bossX, 1.7, this.bossZ, isAbility ? 0xfacc15 : 0xf97316, isAbility ? 16 : 9, 7, 0.75, 10);
+    if (isAbility) {
+      this.shakeStrength = Math.max(this.shakeStrength, 0.28);
+      this.audio.heavyHit();
+    } else {
+      this.audio.lightHit();
+    }
+
+    if (this.bossHp <= 0) {
+      this.handleBossDefeated();
+    }
+  }
+
+  private handleBossDefeated(): void {
+    this.vfx.spawnShockwave(this.bossX, this.bossZ, 0xfacc15, 1.0, 12, 0.7);
+    this.vfx.spawnBurst(this.bossX, 1.8, this.bossZ, 0xfef08a, 34, 12, 1.15, 10);
+    this.hitStopTimer = 0.09;
+    this.shakeStrength = 0.65;
+
+    const idx = STAGE_ORDER.indexOf(this.stage);
+    this.stagesCleared = Math.max(this.stagesCleared, idx + 1);
+
+    if (this.stage === 'loki') {
+      this.beginStage('ultron', false);
+    } else if (this.stage === 'ultron') {
+      this.beginStage('thanos', false);
+    } else if (this.stage === 'thanos') {
+      // Transition to Doctor Doom with Multiverse Fracture cinematic + AI companion arrival!
+      this.beginStage('doom', true);
+    } else {
+      // VICTORY!
+      this.finishMatch('victory', 'none');
+    }
+  }
+
+  private damagePlayer(amount: number): void {
+    if (this.phase !== 'playing') return;
+    if (this.playerDodgeTimer > 0) {
+      recordAvoidedDamage(this.telemetry, amount);
+      if (this.selectedHero === 'ironman') {
+        this.playerResource = Math.min(this.playerMaxResource, this.playerResource + 18);
+      }
+      this.showBanner('Perfect dodge!', 'coop', 1.1);
+      return;
+    }
+    let finalDmg = amount * this.config.difficulty;
+    if (this.playerBlocking) {
+      const reduced = Math.round(finalDmg * 0.2);
+      recordAvoidedDamage(this.telemetry, Math.round(finalDmg - reduced));
+      finalDmg = reduced;
+      this.audio.shieldImpact();
+      this.vfx.spawnBurst(this.playerX, 1.3, this.playerZ, 0x60a5fa, 12, 6, 0.7, 8);
+    } else {
+      this.audio.heavyHit();
+      this.shakeStrength = Math.max(this.shakeStrength, 0.34);
+      if (this.playerModel) this.playerModel.hitFlashTimer = 0.16;
+      this.vfx.spawnBurst(this.playerX, 1.3, this.playerZ, 0xef4444, 12, 7, 0.7, 10);
+    }
+    const rounded = Math.max(1, Math.round(finalDmg));
+    this.playerHp = Math.max(0, this.playerHp - rounded);
+    this.telemetry.damageTaken += rounded;
+
+    if (this.playerHp <= 0) {
+      this.finishMatch('defeat', 'player_hp');
+    }
+  }
+
+  private damageCompanion(amount: number): void {
+    if (!this.companionModel || this.companionDowned) return;
+    if (this.companionDodgeTimer > 0) return;
+    this.companionHp = Math.max(0, this.companionHp - Math.round(amount * 0.72));
+    this.companionModel.hitFlashTimer = 0.14;
+    if (this.companionHp <= 0) {
+      this.companionDowned = true;
+      this.companionReviveProgress = 0;
+      this.showBanner('AI ally downed — stay near them or survive to reboot!', 'warn', 2.8);
+    }
+  }
+
+  private finishMatch(outcome: 'victory' | 'defeat', defeatReason: 'none' | 'player_hp' | 'timeout' | 'solo_lock'): void {
+    this.phase = outcome;
+    if (outcome === 'victory') this.audio.victory();
+    else this.audio.defeat();
+
+    const profile = buildCombatProfile(this.telemetry);
+    const abilityEff =
+      this.telemetry.abilityCasts > 0
+        ? Math.min(100, Math.round((this.telemetry.abilityHits / Math.max(1, this.telemetry.abilityCasts)) * 100))
+        : 0;
+
+    this.summary = {
+      outcome,
+      defeatReason,
+      heroId: this.selectedHero,
+      heroName: HEROES[this.selectedHero].name,
+      companionHeroId: this.companionHeroId,
+      companionName: this.companionHeroId ? HEROES[this.companionHeroId].name : null,
+      stagesCleared: this.stagesCleared,
+      completionTime: Number(this.matchElapsed.toFixed(1)),
+      timeRemaining: Number(Math.max(0, this.config.maxMatchDuration - this.matchElapsed).toFixed(1)),
+      damageDealt: this.telemetry.damageDealt,
+      damageTaken: this.telemetry.damageTaken,
+      damageAvoided: this.telemetry.damageAvoided,
+      successfulDodges: this.telemetry.successfulDodges,
+      dodgesPerformed: this.telemetry.dodgesPerformed,
+      abilityEfficiency: abilityEff,
+      coopAttacksCompleted: this.telemetry.coopAttacksCompleted,
+      companionContributions: {
+        damage: Math.round(this.telemetry.companionDamageDealt),
+        nodesDisabled: this.telemetry.companionNodesDisabled,
+        saves: this.telemetry.companionBlocksOrSaves,
+      },
+      combatProfile: profile,
+      doomAdaptationsTriggered: this.doomAdaptationsTriggered,
+    };
+    this.emitSnapshot(true);
+  }
+
+  private spawnProjectile(
+    x: number,
+    y: number,
+    z: number,
+    vx: number,
+    vz: number,
+    radius: number,
+    damage: number,
+    life: number,
+    owner: 'player' | 'companion' | 'enemy',
+    color: number,
+    isCoop: boolean,
+    isSpecial: boolean,
+    isRicochet = false
+  ): void {
+    const mat = new THREE.MeshBasicMaterial({ color });
+    const mesh = new THREE.Mesh(this.sharedProjGeo, mat);
+    mesh.position.set(x, y, z);
+    mesh.scale.setScalar(radius * 1.45);
+    this.scene.add(mesh);
+    this.projectiles.push({
+      mesh,
+      x,
+      y,
+      z,
+      vx,
+      vz,
+      radius,
+      damage,
+      life,
+      owner,
+      color,
+      isCoop,
+      isSpecial,
+      isRicochet,
+      bouncesLeft: isRicochet ? 2 : 0,
+    });
+  }
+
+  private spawnHazard(
+    x: number,
+    z: number,
+    radius: number,
+    windup: number,
+    damage: number,
+    color: number,
+    type: 'circle' | 'ring' | 'vortex',
+    targetTag: 'player' | 'companion' | 'both' = 'both',
+    linger = 0
+  ): void {
+    const mat = new THREE.MeshBasicMaterial({
+      color,
+      transparent: true,
+      opacity: 0.34,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const mesh = new THREE.Mesh(type === 'ring' ? this.sharedRingGeo : this.sharedHazardGeo, mat);
+    mesh.position.set(x, 0.055, z);
+    mesh.scale.setScalar(type === 'ring' ? 0.5 : radius);
+    mesh.renderOrder = 3;
+    this.scene.add(mesh);
+    this.audio.telegraphWarning();
+    this.hazards.push({
+      mesh,
+      x,
+      z,
+      radius,
+      elapsed: 0,
+      windup,
+      damage,
+      color,
+      type,
+      targetTag,
+      detonated: false,
+      linger,
+    });
+  }
+
+  // --- Simulation Loop ---
+  private scheduleNextTick(): void {
+    if (this.disposed) return;
+    if (this.isSoftwareGl) {
+      const gl = this.renderer.getContext() as WebGL2RenderingContext;
+      const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      gl.flush();
+      const poll = () => {
+        if (this.disposed) {
+          if (sync) gl.deleteSync(sync);
+          return;
+        }
+        const st = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
+        if (st === gl.UNSIGNALED) {
+          this.frameId = window.setTimeout(poll, 5);
+        } else {
+          if (sync) gl.deleteSync(sync);
+          this.frameId = window.setTimeout(() => this.tick(), 80);
+        }
+      };
+      this.frameId = window.setTimeout(poll, 5);
+    } else {
+      this.frameId = requestAnimationFrame(() => this.tick());
+    }
+  }
+
+  private tick(): void {
+    if (this.disposed) return;
+    const now = performance.now();
+    const rawDt = (now - this.lastTs) / 1000;
+    this.lastTs = now;
+    const dt = Math.min(0.05, Math.max(0.001, rawDt));
+    this.simTime += dt;
+
+    this.updateSceneProps(dt);
+
+    if (this.phase === 'title' || this.phase === 'select') {
+      this.updateShowcase(dt);
+    } else if (this.phase === 'intro') {
+      this.matchElapsed += dt;
+      this.introTimer -= dt;
+      this.updateIntroCamera(dt);
+      this.vfx.update(dt);
+      if (this.introTimer <= 0) {
+        this.phase = 'playing';
+        this.emitSnapshot(true);
+      }
+    } else if (this.phase === 'fracture') {
+      this.matchElapsed += dt;
+      this.fractureTimer -= dt;
+      this.updateFractureCamera(dt);
+      this.vfx.update(dt);
+      if (this.fractureTimer <= 0) {
+        this.phase = 'playing';
+        this.showBanner('AI Ally Arrived! Break green pylons & press E for Dual Resonance.', 'coop', 4.0);
+        this.emitSnapshot(true);
+      }
+    } else if (this.phase === 'playing') {
+      if (this.hitStopTimer > 0) {
+        this.hitStopTimer -= dt;
+      } else {
+        this.stepCombat(dt);
+      }
+      this.updateCombatCamera(dt);
+      this.vfx.update(dt);
+    } else {
+      this.vfx.update(dt * 0.35);
+    }
+
+    // Strict competition timeout rule check
+    if (this.phase === 'playing' || this.phase === 'intro' || this.phase === 'fracture') {
+      const outcome = checkMatchOutcome({
+        stage: this.stage,
+        stageIndex: STAGE_ORDER.indexOf(this.stage),
+        elapsedSeconds: this.matchElapsed,
+        maxDuration: this.config.maxMatchDuration,
+        playerHp: this.playerHp,
+        companionAllowed: isCompanionAllowed(this.stage),
+        doomMaxHp: this.bossMaxHp,
+        doomHp: this.bossHp,
+        doomShieldActive: this.bossShieldActive,
+        resonanceActive: this.resonanceActive,
+        coopStrikesLanded: this.coopStrikesLanded,
+        requiredCoopStrikes: this.requiredCoopStrikes,
+        dualResonanceEnabled: this.config.novelty.dualResonanceEnabled,
+      });
+      if (outcome.status === 'defeat') {
+        this.finishMatch('defeat', outcome.reason);
+      }
+    }
+
+    this.renderer.render(this.scene, this.camera);
+
+    this.snapshotTimer += dt;
+    if (this.snapshotTimer >= 0.085) {
+      this.snapshotTimer = 0;
+      this.emitSnapshot(false);
+    }
+
+    this.scheduleNextTick();
+  }
+
+  private updateSceneProps(dt: number): void {
+    if (!this.currentArena) return;
+    const instability = this.stage === 'doom' ? this.config.multiverseInstability : 1;
+    for (const p of this.currentArena.animatedProps) {
+      if (p.type === 'spin') p.obj.rotation.z += p.speed * dt;
+      else if (p.type === 'rift') {
+        p.obj.rotation.z += p.speed * dt * instability;
+      }
+    }
+  }
+
+  private updateShowcase(dt: number): void {
+    this.showcaseTurnAngle += dt * 0.22;
+    HERO_LIST.forEach((id, i) => {
+      const m = this.showcaseHeroes[id];
+      const isSelected = id === this.selectedHero;
+      const baseAngle = (i - 1) * 0.68;
+      const targetScale = isSelected ? 1.18 : 0.92;
+      m.root.scale.setScalar(THREE.MathUtils.damp(m.root.scale.x, targetScale, 6, dt));
+      m.root.position.z = THREE.MathUtils.damp(
+        m.root.position.z,
+        isSelected ? 1.8 : -1.6,
+        5,
+        dt
+      );
+      m.root.rotation.y = isSelected
+        ? Math.sin(this.simTime * 0.8) * 0.42
+        : -baseAngle * 0.5;
+      this.animateCharacterIdle(m, this.simTime + i * 1.1, isSelected ? 1.2 : 0.6);
+    });
+
+    const camTargetX = this.phase === 'select'
+      ? (this.selectedHero === 'ironman' ? -3.4 : this.selectedHero === 'thor' ? 3.4 : 0)
+      : Math.sin(this.showcaseTurnAngle) * 3.8;
+    const camTargetZ = this.phase === 'select' ? 10.6 : 13.5;
+    this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, camTargetX, 3.2, dt);
+    this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, this.phase === 'select' ? 3.6 : 4.8, 3.2, dt);
+    this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, camTargetZ, 3.2, dt);
+    this.camera.lookAt(camTargetX * 0.55, 1.5, 0);
+  }
+
+  private updateIntroCamera(dt: number): void {
+    this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, this.bossX + 5.5, 2.8, dt);
+    this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, 7.5, 2.8, dt);
+    this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, this.bossZ + 14.5, 2.8, dt);
+    this.camera.lookAt(this.bossX, 1.8, this.bossZ);
+  }
+
+  private updateFractureCamera(dt: number): void {
+    const t = 1 - Math.max(0, this.fractureTimer) / 2.4;
+    const angle = t * 1.6 - 0.8;
+    const r = 18 - t * 3;
+    this.camera.position.set(Math.sin(angle) * r, 9.5 + Math.sin(t * Math.PI) * 4, Math.cos(angle) * r);
+    this.camera.lookAt(0, 2.2, -2);
+    if (Math.random() < 0.35) {
+      this.vfx.spawnBurst((Math.random() - 0.5) * 14, 2 + Math.random() * 6, (Math.random() - 0.5) * 10, Math.random() < 0.5 ? 0x22c55e : 0xa855f7, 4, 6, 0.9, 2);
+    }
+  }
+
+  private updateCombatCamera(dt: number): void {
+    const midX = this.playerX * 0.65 + this.bossX * 0.35;
+    const midZ = this.playerZ * 0.65 + this.bossZ * 0.35;
+    const dist = Math.hypot(this.playerX - this.bossX, this.playerZ - this.bossZ);
+    const zoom = Math.min(8, Math.max(0, (dist - 10) * 0.45));
+
+    const targetX = midX;
+    const targetY = 14.5 + zoom * 0.55;
+    const targetZ = midZ + 16.5 + zoom * 0.8;
+
+    this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, targetX, 4.8, dt);
+    this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, targetY, 4.8, dt);
+    this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, targetZ, 4.8, dt);
+
+    if (this.shakeStrength > 0.01) {
+      this.camera.position.x += (Math.random() - 0.5) * this.shakeStrength * 1.4;
+      this.camera.position.y += (Math.random() - 0.5) * this.shakeStrength * 1.1;
+      this.shakeStrength = Math.max(0, this.shakeStrength - dt * 2.2);
+    }
+    this.camera.lookAt(midX, 1.0, midZ - 0.8);
+  }
+
+  private stepCombat(dt: number): void {
+    this.matchElapsed += dt;
+    this.telemetry.elapsedSeconds = this.matchElapsed;
+
+    if (this.bannerTimer > 0) this.bannerTimer -= dt;
+    if (this.bossSoloBlockedFlash > 0) this.bossSoloBlockedFlash -= dt;
+
+    this.distanceSampleTimer += dt;
+    if (this.distanceSampleTimer >= 0.45) {
+      this.distanceSampleTimer = 0;
+      recordDistanceSample(this.telemetry, Math.hypot(this.playerX - this.bossX, this.playerZ - this.bossZ));
+    }
+
+    this.updatePlayer(dt);
+    this.updateBoss(dt);
+    this.updateMinions(dt);
+    this.updateIllusions(dt);
+    if (this.stage === 'doom') {
+      this.updateCompanion(dt);
+      this.updateDoomSystems(dt);
+    }
+    this.updateProjectiles(dt);
+    this.updateHazards(dt);
+  }
+
+  private updatePlayer(dt: number): void {
+    const hero = HEROES[this.selectedHero];
+    // Cooldowns & resource regen
+    (Object.keys(this.cooldowns) as (keyof typeof this.cooldowns)[]).forEach((k) => {
+      if (this.cooldowns[k] > 0) this.cooldowns[k] = Math.max(0, this.cooldowns[k] - dt);
+    });
+    if (this.playerDodgeCooldown > 0) this.playerDodgeCooldown -= dt;
+    if (this.playerAnimTimer > 0) this.playerAnimTimer -= dt;
+    this.playerResource = Math.min(this.playerMaxResource, this.playerResource + hero.resourceRegen * dt);
+
+    // Hold-to-block for Captain America
+    if (this.selectedHero === 'captain' && this.playerBlockHeld && this.playerResource > 2) {
+      this.playerBlocking = true;
+      this.playerResource = Math.max(0, this.playerResource - 8 * dt);
+    } else {
+      this.playerBlocking = false;
+    }
+
+    // Continuous primary attack while holding left mouse button
+    if (this.mouseDownLeft && this.cooldowns.primary <= 0) {
+      this.tryPlayerPrimary();
+    }
+
+    let vx = 0;
+    let vz = 0;
+    if (this.playerDodgeTimer > 0) {
+      this.playerDodgeTimer -= dt;
+      vx = this.playerDodgeVx;
+      vz = this.playerDodgeVz;
+    } else {
+      let mx = 0;
+      let mz = 0;
+      if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) mz -= 1;
+      if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) mz += 1;
+      if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) mx -= 1;
+      if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) mx += 1;
+      if (mx !== 0 || mz !== 0) {
+        this.hasMovedTutorial = true;
+        const len = Math.hypot(mx, mz);
+        const speedMult = this.playerBlocking ? 0.55 : 1.0;
+        vx = (mx / len) * hero.moveSpeed * speedMult;
+        vz = (mz / len) * hero.moveSpeed * speedMult;
+        this.playerWalkCycle += dt * 11;
+      }
+    }
+
+    this.playerX += vx * dt;
+    this.playerZ += vz * dt;
+    const clamped = this.clampToArena(this.playerX, this.playerZ, ARENA_RADIUS - 0.8);
+    this.playerX = clamped.x;
+    this.playerZ = clamped.z;
+
+    const aim = this.getAimDir();
+    this.playerYaw = Math.atan2(aim.dx, aim.dz);
+
+    if (this.playerModel) {
+      this.playerModel.root.position.set(this.playerX, 0, this.playerZ);
+      this.playerModel.root.rotation.y = this.playerYaw;
+      this.animateCharacterCombat(
+        this.playerModel,
+        Math.hypot(vx, vz) > 0.5,
+        this.playerWalkCycle,
+        this.playerAnimTimer,
+        this.playerBlocking,
+        this.playerDodgeTimer > 0,
+        dt
+      );
+    }
+  }
+
+  private updateBoss(dt: number): void {
+    if (!this.bossModel) return;
+    const v = VILLAINS[this.stage];
+
+    if (this.bossModel.shieldDome) {
+      this.bossModel.shieldDome.visible = this.bossShieldActive;
+      if (this.bossShieldActive) {
+        this.bossModel.shieldDome.rotation.y += dt * 0.9;
+      }
+    }
+
+    if (this.bossStaggerTimer > 0) {
+      this.bossStaggerTimer -= dt;
+      this.bossModel.body.position.y = 0.9 + Math.sin(this.simTime * 16) * 0.08;
+      this.updateHitFlash(this.bossModel, dt);
+      return;
+    }
+
+    // Choose target (Doom may target companion when companion protects/distracts)
+    let tx = this.playerX;
+    let tz = this.playerZ;
+    let targetingComp = false;
+    if (
+      this.stage === 'doom' &&
+      this.companionModel &&
+      !this.companionDowned &&
+      (this.aiSnapshot?.decision === 'protectPlayer' || this.aiSnapshot?.decision === 'distractBoss')
+    ) {
+      tx = this.companionX;
+      tz = this.companionZ;
+      targetingComp = true;
+    }
+    this.bossTelegraphTarget = targetingComp ? 'companion' : 'player';
+
+    const dx = tx - this.bossX;
+    const dz = tz - this.bossZ;
+    const dist = Math.hypot(dx, dz);
+    this.bossYaw = Math.atan2(dx, dz);
+
+    // Move toward optimal combat range
+    const desiredDist = this.stage === 'loki' ? 8.5 : this.stage === 'ultron' ? 9.5 : 4.6;
+    let moving = false;
+    if (dist > desiredDist) {
+      const spd = v.moveSpeed * (0.85 + this.config.enemyAggression * 0.25);
+      this.bossX += (dx / dist) * spd * dt;
+      this.bossZ += (dz / dist) * spd * dt;
+      moving = true;
+    } else if (dist < desiredDist - 2.6 && (this.stage === 'loki' || this.stage === 'ultron')) {
+      this.bossX -= (dx / dist) * v.moveSpeed * 0.65 * dt;
+      this.bossZ -= (dz / dist) * v.moveSpeed * 0.65 * dt;
+      moving = true;
+    }
+
+    const clamped = this.clampToArena(this.bossX, this.bossZ, ARENA_RADIUS - 1.5);
+    this.bossX = clamped.x;
+    this.bossZ = clamped.z;
+    if (moving) this.bossAnimCycle += dt * 7;
+
+    this.bossModel.root.position.set(this.bossX, 0, this.bossZ);
+    this.bossModel.root.rotation.y = this.bossYaw;
+    this.animateCharacterCombat(this.bossModel, moving, this.bossAnimCycle, this.bossTelegraphTimer, false, false, dt);
+
+    if (this.bossTelegraphTimer > 0) this.bossTelegraphTimer -= dt;
+
+    // Boss attack timers scaled by aggression
+    const agg = this.config.enemyAggression;
+    this.bossAttackTimer -= dt * agg;
+    this.bossSpecialTimer -= dt * agg;
+    if (this.stage === 'loki') this.bossTeleportTimer -= dt;
+
+    if (this.bossAttackTimer <= 0) {
+      this.bossAttackTimer = this.stage === 'thanos' ? 2.2 : this.stage === 'doom' ? 1.85 : 2.1;
+      const ndx = dx / Math.max(0.01, dist);
+      const ndz = dz / Math.max(0.01, dist);
+
+      if (this.stage === 'loki') {
+        this.spawnProjectile(this.bossX + ndx, 1.5, this.bossZ + ndz, ndx * 16, ndz * 16, 0.55, 22, 1.8, 'enemy', 0x10b981, false, false);
+      } else if (this.stage === 'ultron') {
+        [-0.25, 0, 0.25].forEach((s) => {
+          const a = Math.atan2(ndz, ndx) + s;
+          this.spawnProjectile(this.bossX, 1.6, this.bossZ, Math.cos(a) * 18, Math.sin(a) * 18, 0.5, 19, 1.6, 'enemy', 0xef4444, false, false);
+        });
+      } else if (this.stage === 'thanos') {
+        this.spawnHazard(tx, tz, 4.4, 0.95, 34, 0xa855f7, 'circle', 'both');
+        this.bossTelegraphTimer = 0.65;
+      } else {
+        // Doom fires emerald arcane bolts & occasionally casts ground traps
+        this.spawnProjectile(this.bossX + ndx, 1.8, this.bossZ + ndz, ndx * 19, ndz * 19, 0.65, 26, 1.8, 'enemy', 0x22c55e, false, false);
+        this.bossTelegraphTimer = 0.55;
+      }
+    }
+
+    if (this.bossSpecialTimer <= 0) {
+      this.bossSpecialTimer = this.stage === 'thanos' ? 5.2 : this.stage === 'doom' ? 4.8 : 6.4;
+      this.bossTelegraphTimer = 0.85;
+      if (this.stage === 'loki') {
+        this.spawnHazard(tx, tz, 4.2, 0.9, 24, 0x10b981, 'circle', 'player');
+      } else if (this.stage === 'ultron') {
+        this.spawnHazard(this.bossX, this.bossZ, 8.2, 1.05, 28, 0xef4444, 'ring', 'player');
+      } else if (this.stage === 'thanos') {
+        this.spawnHazard(this.bossX, this.bossZ, 11.5, 1.15, 36, 0xc084fc, 'ring', 'player');
+        this.spawnHazard(tx + 2.5, tz - 1.5, 3.6, 1.0, 18, 0xec4899, 'vortex', 'player', 2.4);
+      } else {
+        // Doom special scales with Multiverse Instability & Adaptive Countermeasure
+        const rad = 4.2 + this.config.multiverseInstability * 1.4;
+        if (this.doomAdaptation === 'dodge_trap') {
+          const profile = buildCombatProfile(this.telemetry);
+          const offX = profile.dominantDodgeDir === 'left' ? -3.5 : profile.dominantDodgeDir === 'right' ? 3.5 : 0;
+          const offZ = profile.dominantDodgeDir === 'forward' ? -3.5 : profile.dominantDodgeDir === 'back' ? 3.5 : 0;
+          this.spawnHazard(this.playerX + offX, this.playerZ + offZ, rad, 0.95, 32, 0x22c55e, 'circle', 'player');
+        } else if (this.doomAdaptation === 'area_denial') {
+          this.spawnHazard(this.bossX, this.bossZ, 9.5, 1.1, 30, 0x22c55e, 'ring', 'both');
+        } else {
+          this.spawnHazard(tx, tz, rad, 1.0, 28, 0x4ade80, 'circle', 'both');
+        }
+      }
+    }
+
+    if (this.stage === 'loki' && this.bossTeleportTimer <= 0) {
+      this.bossTeleportTimer = 8.5;
+      const a = Math.random() * Math.PI * 2;
+      this.vfx.spawnBurst(this.bossX, 1.5, this.bossZ, 0x10b981, 16, 7, 0.9, 6);
+      this.bossX = Math.cos(a) * 9.5;
+      this.bossZ = Math.sin(a) * 9.5 - 2;
+      this.audio.portalOpen();
+      this.spawnLokiIllusions();
+    }
+  }
+
+  private updateMinions(dt: number): void {
+    for (const m of this.minions) {
+      m.orbitAngle += dt * 0.9;
+      const targetX = this.playerX + Math.cos(m.orbitAngle) * (this.stage === 'ultron' ? 8.5 : 3.2);
+      const targetZ = this.playerZ + Math.sin(m.orbitAngle) * (this.stage === 'ultron' ? 8.5 : 3.2);
+      const dx = targetX - m.x;
+      const dz = targetZ - m.z;
+      const d = Math.hypot(dx, dz);
+      if (d > 0.6) {
+        const spd = this.stage === 'thanos' ? 5.2 : 4.2;
+        m.x += (dx / d) * spd * dt;
+        m.z += (dz / d) * spd * dt;
+      }
+      const c = this.clampToArena(m.x, m.z, ARENA_RADIUS - 1);
+      m.x = c.x;
+      m.z = c.z;
+      m.group.position.set(m.x, this.stage === 'ultron' ? Math.sin(this.simTime * 3 + m.orbitAngle) * 0.2 : 0, m.z);
+      m.group.lookAt(this.playerX, m.group.position.y, this.playerZ);
+
+      m.attackCooldown -= dt * this.config.enemyAggression;
+      if (m.attackCooldown <= 0) {
+        m.attackCooldown = this.stage === 'ultron' ? 2.6 : 2.1;
+        const pdx = this.playerX - m.x;
+        const pdz = this.playerZ - m.z;
+        const pd = Math.max(0.01, Math.hypot(pdx, pdz));
+        if (this.stage === 'thanos' && pd < 2.9) {
+          this.damagePlayer(14);
+        } else {
+          this.spawnProjectile(m.x, 1.15, m.z, (pdx / pd) * 14, (pdz / pd) * 14, 0.4, 12, 1.6, 'enemy', this.stage === 'ultron' ? 0xf97316 : 0x38bdf8, false, false);
+        }
+      }
+    }
+  }
+
+  private updateIllusions(dt: number): void {
+    for (let i = this.illusions.length - 1; i >= 0; i--) {
+      const il = this.illusions[i];
+      il.life -= dt;
+      if (il.life <= 0) {
+        this.scene.remove(il.model.root);
+        disposeCharacter(il.model);
+        this.illusions.splice(i, 1);
+        continue;
+      }
+      il.model.root.rotation.y = Math.atan2(this.playerX - il.x, this.playerZ - il.z);
+      this.animateCharacterIdle(il.model, this.simTime + i * 2, 0.9);
+      il.attackCooldown -= dt;
+      if (il.attackCooldown <= 0) {
+        il.attackCooldown = 3.2;
+        const dx = this.playerX - il.x;
+        const dz = this.playerZ - il.z;
+        const d = Math.max(0.01, Math.hypot(dx, dz));
+        this.spawnProjectile(il.x, 1.4, il.z, (dx / d) * 12, (dz / d) * 12, 0.42, 8, 1.5, 'enemy', 0x34d399, false, false);
+      }
+    }
+  }
+
+  private updateDoomSystems(dt: number): void {
+    // Animate active coop nodes
+    for (const n of this.coopNodes) {
+      if (!n.active) continue;
+      n.crystal.rotation.y += dt * 1.8;
+      n.crystal.position.y = 2.65 + Math.sin(this.simTime * 3 + n.x) * 0.16;
+      n.ring.rotation.z += dt * 0.55;
+    }
+
+    // Dual Resonance timer & pylon regeneration
+    if (this.resonanceActive) {
+      this.resonanceRemaining -= dt;
+      if (this.resonanceRemaining <= 0) {
+        this.resonanceActive = false;
+        this.resonanceRemaining = 0;
+        this.resonanceMeter = 0;
+        if (this.config.novelty.dualResonanceEnabled && this.bossHp > 0) {
+          this.bossShieldActive = true;
+          this.nodeRespawnTimer = 1.2;
+          this.showBanner('Multiverse armor reformed — break pylons again!', 'warn', 2.4);
+        }
+      }
+    } else if (this.activeNodeCount() === 0 && this.config.novelty.dualResonanceEnabled) {
+      this.nodeRespawnTimer -= dt;
+      if (this.nodeRespawnTimer <= 0 && !this.bossShieldActive) {
+        this.coopNodes.forEach((n) => {
+          n.active = true;
+          n.destabilized = false;
+          n.hp = n.maxHp;
+          n.crystal.visible = true;
+          n.ring.visible = true;
+          n.material.emissiveIntensity = 2.2;
+        });
+      }
+    }
+
+    // Adaptive Doom system (uses real player Combat Memory!)
+    if (this.config.novelty.adaptiveDoomEnabled) {
+      if (this.doomAdaptationRemaining > 0) {
+        this.doomAdaptationRemaining -= dt;
+        if (this.doomAdaptationRemaining <= 0) this.doomAdaptation = 'none';
+      }
+      this.doomAdaptTimer -= dt * Math.max(0.4, this.config.adaptationStrength);
+      if (this.doomAdaptTimer <= 0) {
+        this.doomAdaptTimer = 11.5;
+        const p = buildCombatProfile(this.telemetry);
+        let next: AdaptationType = 'area_denial';
+        if (p.rangedRatio > 0.58) next = 'projectile_ward';
+        else if (p.dodgeFrequency > 1.8) next = 'dodge_trap';
+        else if (p.specialUsageRate > 0.8) next = 'ability_disrupt';
+        this.doomAdaptation = next;
+        this.doomAdaptationRemaining = 7.5;
+        this.doomAdaptationsTriggered += 1;
+        this.showBanner(`Doom adapted: ${this.getAdaptationLabel(next)}`, 'warn', 2.4);
+      }
+    }
+  }
+
+  private getAdaptationLabel(a: AdaptationType): string {
+    if (a === 'projectile_ward') return 'Projectile Ward';
+    if (a === 'area_denial') return 'Area Denial';
+    if (a === 'dodge_trap') return 'Dodge-Dir Trap';
+    if (a === 'ability_disrupt') return 'Arcane Disrupt';
+    return 'Baseline';
+  }
+
+  private updateCompanion(dt: number): void {
+    if (!this.companionModel || !this.companionHeroId) return;
+    const hero = HEROES[this.companionHeroId];
+
+    // Fair downed/revive teamwork rule
+    if (this.companionDowned) {
+      const distPlayer = Math.hypot(this.playerX - this.companionX, this.playerZ - this.companionZ);
+      const rate = distPlayer < 3.5 ? 0.52 : 0.14;
+      this.companionReviveProgress = Math.min(1, this.companionReviveProgress + rate * dt);
+      this.companionModel.body.rotation.x = 0.85;
+      if (this.companionReviveProgress >= 1) {
+        this.companionDowned = false;
+        this.companionHp = Math.round(this.companionMaxHp * 0.65);
+        this.companionModel.body.rotation.x = 0;
+        this.audio.companionArrival();
+        this.showBanner(`${hero.name} is back online!`, 'coop', 2.0);
+      }
+      return;
+    }
+
+    this.companionResource = Math.min(100, this.companionResource + 14 * dt);
+    if (this.companionAttackCd > 0) this.companionAttackCd -= dt;
+    if (this.companionSpecialCd > 0) this.companionSpecialCd -= dt;
+    if (this.companionCoopCd > 0) this.companionCoopCd -= dt;
+    if (this.companionDodgeCd > 0) this.companionDodgeCd -= dt;
+
+    // Nearest active node
+    let nearestNode: CoopNodeEntity | null = null;
+    let nearestNodeDist = 999;
+    for (const n of this.coopNodes) {
+      if (!n.active) continue;
+      const d = Math.hypot(n.x - this.companionX, n.z - this.companionZ);
+      if (d < nearestNodeDist) {
+        nearestNodeDist = d;
+        nearestNode = n;
+      }
+    }
+
+    const hazardUnder = this.hazards.some(
+      (h) => !h.detonated && Math.hypot(h.x - this.companionX, h.z - this.companionZ) < h.radius + 1.0
+    );
+
+    // Run real Utility-Based AI decision engine on configurable interval
+    this.aiDecisionTimer -= dt;
+    if (this.aiDecisionTimer <= 0 || !this.aiSnapshot) {
+      this.aiDecisionTimer = this.config.aiDecisionInterval;
+      const profile = buildCombatProfile(this.telemetry);
+      this.aiSnapshot = evaluateCompanionAI({
+        companionHeroId: this.companionHeroId,
+        companionName: hero.name,
+        companionHpRatio: this.companionHp / Math.max(1, this.companionMaxHp),
+        companionResourceRatio: this.companionResource / 100,
+        companionDowned: this.companionDowned,
+        playerHpRatio: this.playerHp / Math.max(1, this.playerMaxHp),
+        playerDistanceToBoss: Math.hypot(this.playerX - this.bossX, this.playerZ - this.bossZ),
+        companionDistanceToBoss: Math.hypot(this.companionX - this.bossX, this.companionZ - this.bossZ),
+        companionDistanceToPlayer: Math.hypot(this.companionX - this.playerX, this.companionZ - this.playerZ),
+        bossHpRatio: this.bossHp / Math.max(1, this.bossMaxHp),
+        bossShieldActive: this.bossShieldActive,
+        bossTelegraphing: this.bossTelegraphTimer > 0,
+        bossTelegraphTargetsCompanion: this.bossTelegraphTarget === 'companion' && this.bossTelegraphTimer > 0,
+        bossTelegraphTargetsPlayer: this.bossTelegraphTarget === 'player' && this.bossTelegraphTimer > 0,
+        hazardUnderCompanion: hazardUnder,
+        activeNodeCount: this.activeNodeCount(),
+        nearestNodeDistance: nearestNodeDist,
+        resonanceActive: this.resonanceActive,
+        coopCooldownReady: this.companionCoopCd <= 0,
+        specialCooldownReady: this.companionSpecialCd <= 0,
+        dodgeCooldownReady: this.companionDodgeCd <= 0,
+        role: profile.recommendedRole,
+        profile,
+        combatMemoryEnabled: this.config.novelty.combatMemoryEnabled,
+        dualResonanceEnabled: this.config.novelty.dualResonanceEnabled,
+      });
+    }
+
+    const decision = this.aiSnapshot.decision;
+    let moveX = 0;
+    let moveZ = 0;
+    let faceX = this.bossX;
+    let faceZ = this.bossZ;
+
+    if (this.companionDodgeTimer > 0) {
+      this.companionDodgeTimer -= dt;
+      moveX = this.companionDodgeVx;
+      moveZ = this.companionDodgeVz;
+    } else if (decision === 'dodge' && this.companionDodgeCd <= 0) {
+      const a = Math.atan2(this.companionZ - this.bossZ, this.companionX - this.bossX) + Math.PI * 0.5;
+      this.companionDodgeVx = Math.cos(a) * 16;
+      this.companionDodgeVz = Math.sin(a) * 16;
+      this.companionDodgeTimer = 0.25;
+      this.companionDodgeCd = 2.2;
+    } else if (decision === 'targetNode' && nearestNode) {
+      faceX = nearestNode.x;
+      faceZ = nearestNode.z;
+      const d = Math.hypot(nearestNode.x - this.companionX, nearestNode.z - this.companionZ);
+      if (d > 4.2) {
+        moveX = ((nearestNode.x - this.companionX) / d) * hero.moveSpeed * 0.96;
+        moveZ = ((nearestNode.z - this.companionZ) / d) * hero.moveSpeed * 0.96;
+      }
+      if (d < 8.5 && this.companionAttackCd <= 0) {
+        this.companionAttackCd = 0.72;
+        this.damageCoopNode(nearestNode, 42, 'companion');
+        _v1.set(this.companionX, 1.4, this.companionZ);
+        _v2.set(nearestNode.x, 2.2, nearestNode.z);
+        this.vfx.spawnBeam(_v1, _v2, 0x38bdf8, 0.24, 0.16);
+      }
+    } else if (decision === 'initiateCoop' && this.companionCoopCd <= 0) {
+      this.companionCoopCd = 8.0;
+      this.activateDualResonance(`${hero.name} opened Dual Resonance!`);
+      _v1.set(this.companionX, 1.35, this.companionZ);
+      _v2.set(this.bossX, 1.8, this.bossZ);
+      this.vfx.spawnBeam(_v1, _v2, 0xfacc15, 0.48, 0.35);
+      this.damageBoss(65, 'companion', true, true);
+    } else if (decision === 'protectPlayer') {
+      const mx = this.playerX * 0.6 + this.bossX * 0.4;
+      const mz = this.playerZ * 0.6 + this.bossZ * 0.4;
+      const d = Math.hypot(mx - this.companionX, mz - this.companionZ);
+      if (d > 1.2) {
+        moveX = ((mx - this.companionX) / d) * hero.moveSpeed;
+        moveZ = ((mz - this.companionZ) / d) * hero.moveSpeed;
+      }
+      this.telemetry.companionBlocksOrSaves += 0.02;
+    } else if (decision === 'retreat') {
+      const d = Math.max(0.01, Math.hypot(this.companionX - this.bossX, this.companionZ - this.bossZ));
+      moveX = ((this.companionX - this.bossX) / d) * hero.moveSpeed * 0.9;
+      moveZ = ((this.companionZ - this.bossZ) / d) * hero.moveSpeed * 0.9;
+    } else {
+      // Attack / exploitOpening / distractBoss / reposition
+      const desiredR = decision === 'distractBoss' ? 4.4 : 7.5;
+      const dx = this.bossX - this.companionX;
+      const dz = this.bossZ - this.companionZ;
+      const d = Math.max(0.01, Math.hypot(dx, dz));
+      if (d > desiredR + 0.8) {
+        moveX = (dx / d) * hero.moveSpeed * 0.9;
+        moveZ = (dz / d) * hero.moveSpeed * 0.9;
+      } else if (d < desiredR - 1.2) {
+        moveX = -(dx / d) * hero.moveSpeed * 0.7;
+        moveZ = -(dz / d) * hero.moveSpeed * 0.7;
+      } else {
+        // Flank perpendicular to player angle
+        moveX = (-dz / d) * 3.6;
+        moveZ = (dx / d) * 3.6;
+      }
+
+      if (this.companionAttackCd <= 0 && d < 14) {
+        this.companionAttackCd = decision === 'exploitOpening' ? 0.52 : 0.88;
+        const dmg = decision === 'exploitOpening' ? 44 : 26;
+        this.damageBoss(dmg, 'companion', decision === 'exploitOpening', decision === 'exploitOpening');
+        _v1.set(this.companionX, 1.35, this.companionZ);
+        _v2.set(this.bossX, 1.7, this.bossZ);
+        this.vfx.spawnBeam(_v1, _v2, this.companionHeroId === 'thor' ? 0x38bdf8 : 0x60a5fa, 0.25, 0.16);
+      }
+    }
+
+    this.companionX += moveX * dt;
+    this.companionZ += moveZ * dt;
+    const c = this.clampToArena(this.companionX, this.companionZ, ARENA_RADIUS - 1.1);
+    this.companionX = c.x;
+    this.companionZ = c.z;
+    this.companionYaw = Math.atan2(faceX - this.companionX, faceZ - this.companionZ);
+    const moving = Math.hypot(moveX, moveZ) > 0.5;
+    if (moving) this.companionWalkCycle += dt * 10;
+
+    this.companionModel.root.position.set(this.companionX, 0, this.companionZ);
+    this.companionModel.root.rotation.y = this.companionYaw;
+    this.animateCharacterCombat(
+      this.companionModel,
+      moving,
+      this.companionWalkCycle,
+      this.companionAttackCd > 0.5 ? 0.2 : 0,
+      decision === 'defend',
+      this.companionDodgeTimer > 0,
+      dt
+    );
+  }
+
+  private updateProjectiles(dt: number): void {
+    for (let i = this.projectiles.length - 1; i >= 0; i--) {
+      const p = this.projectiles[i];
+      p.life -= dt;
+      p.x += p.vx * dt;
+      p.z += p.vz * dt;
+      p.mesh.position.set(p.x, p.y, p.z);
+      if (p.isRicochet) p.mesh.rotation.y += dt * 14;
+
+      let remove = p.life <= 0 || Math.hypot(p.x, p.z) > ARENA_RADIUS + 2.5;
+
+      if (!remove && p.owner === 'player') {
+        if (Math.hypot(p.x - this.bossX, p.z - this.bossZ) <= p.radius + BOSS_HIT_RADIUS) {
+          this.damageBoss(p.damage, 'player', p.isSpecial, p.isCoop);
+          if (p.isRicochet && (p.bouncesLeft ?? 0) > 0 && this.minions.length > 0) {
+            const target = this.minions[0];
+            const dx = target.x - p.x;
+            const dz = target.z - p.z;
+            const d = Math.max(0.01, Math.hypot(dx, dz));
+            p.vx = (dx / d) * 24;
+            p.vz = (dz / d) * 24;
+            p.bouncesLeft = (p.bouncesLeft ?? 1) - 1;
+          } else {
+            remove = true;
+          }
+        }
+        if (!remove) {
+          for (let j = this.illusions.length - 1; j >= 0; j--) {
+            if (Math.hypot(p.x - this.illusions[j].x, p.z - this.illusions[j].z) <= p.radius + 1.0) {
+              this.destroyIllusion(j);
+              remove = true;
+              break;
+            }
+          }
+        }
+        if (!remove) {
+          for (let j = this.minions.length - 1; j >= 0; j--) {
+            if (Math.hypot(p.x - this.minions[j].x, p.z - this.minions[j].z) <= p.radius + MINION_HIT_RADIUS) {
+              this.damageMinion(j, p.damage, 'player', p.isSpecial);
+              remove = true;
+              break;
+            }
+          }
+        }
+        if (!remove) {
+          for (const n of this.coopNodes) {
+            if (n.active && Math.hypot(p.x - n.x, p.z - n.z) <= p.radius + 1.2) {
+              this.damageCoopNode(n, p.damage, 'player');
+              remove = true;
+              break;
+            }
+          }
+        }
+      } else if (!remove && p.owner === 'enemy') {
+        if (Math.hypot(p.x - this.playerX, p.z - this.playerZ) <= p.radius + PLAYER_HIT_RADIUS) {
+          this.damagePlayer(p.damage);
+          remove = true;
+        } else if (
+          this.companionModel &&
+          !this.companionDowned &&
+          Math.hypot(p.x - this.companionX, p.z - this.companionZ) <= p.radius + COMPANION_HIT_RADIUS
+        ) {
+          this.damageCompanion(p.damage);
+          remove = true;
+        }
+      }
+
+      if (remove) {
+        this.scene.remove(p.mesh);
+        (p.mesh.material as THREE.Material).dispose();
+        this.projectiles.splice(i, 1);
+      }
+    }
+  }
+
+  private updateHazards(dt: number): void {
+    for (let i = this.hazards.length - 1; i >= 0; i--) {
+      const h = this.hazards[i];
+      h.elapsed += dt;
+      const mat = h.mesh.material as THREE.MeshBasicMaterial;
+
+      if (!h.detonated) {
+        const prog = Math.min(1, h.elapsed / h.windup);
+        mat.opacity = 0.22 + prog * 0.52;
+        if (h.type === 'ring') {
+          h.mesh.scale.setScalar(0.8 + prog * h.radius);
+        }
+        if (h.elapsed >= h.windup) {
+          h.detonated = true;
+          this.vfx.spawnShockwave(h.x, h.z, h.color, 0.8, h.radius, 0.35);
+          this.audio.heavyHit();
+
+          const checkHit = (tx: number, tz: number): boolean => {
+            const d = Math.hypot(tx - h.x, tz - h.z);
+            return h.type === 'ring' ? d >= h.radius * 0.58 && d <= h.radius + 0.8 : d <= h.radius;
+          };
+          if (h.targetTag !== 'companion' && checkHit(this.playerX, this.playerZ)) {
+            this.damagePlayer(h.damage);
+          }
+          if (h.targetTag !== 'player' && this.companionModel && checkHit(this.companionX, this.companionZ)) {
+            this.damageCompanion(h.damage);
+          }
+        }
+      } else {
+        h.linger -= dt;
+        mat.opacity = Math.max(0, (h.linger / 2.4) * 0.35);
+      }
+
+      if (h.detonated && h.linger <= 0) {
+        this.scene.remove(h.mesh);
+        mat.dispose();
+        this.hazards.splice(i, 1);
+      }
+    }
+  }
+
+  private animateCharacterIdle(char: ArticulatedCharacter, t: number, amp = 1): void {
+    char.body.position.y = (char.body.position.y > 1.2 ? char.body.position.y : 0.95) * 0.92 + (0.95 + Math.sin(t * 2.4) * 0.03 * amp) * 0.08;
+    char.leftArm.rotation.x = Math.sin(t * 2.0) * 0.08 * amp;
+    char.rightArm.rotation.x = -Math.sin(t * 2.0) * 0.08 * amp;
+    if (char.cape) char.cape.rotation.x = 0.14 + Math.sin(t * 3.1) * 0.08 * amp;
+  }
+
+  private animateCharacterCombat(
+    char: ArticulatedCharacter,
+    moving: boolean,
+    cycle: number,
+    attackTimer: number,
+    blocking: boolean,
+    dodging: boolean,
+    dt: number
+  ): void {
+    const legSwing = moving ? Math.sin(cycle) * 0.58 : 0;
+    char.leftLeg.rotation.x = legSwing;
+    char.rightLeg.rotation.x = -legSwing;
+    if (dodging) {
+      char.body.rotation.x = 0.52;
+    } else {
+      char.body.rotation.x = THREE.MathUtils.damp(char.body.rotation.x, 0, 12, dt);
+    }
+    if (blocking) {
+      char.leftArm.rotation.x = -1.2;
+      char.leftArm.rotation.z = 0.4;
+    } else if (attackTimer > 0) {
+      char.rightArm.rotation.x = -1.35 + Math.sin(attackTimer * 20) * 0.35;
+      char.leftArm.rotation.z = THREE.MathUtils.damp(char.leftArm.rotation.z, 0, 10, dt);
+    } else {
+      char.rightArm.rotation.x = moving ? -legSwing * 0.7 : 0;
+      char.leftArm.rotation.x = moving ? legSwing * 0.7 : 0;
+      char.leftArm.rotation.z = 0;
+    }
+    if (char.cape) {
+      char.cape.rotation.x = 0.16 + (moving ? 0.32 : 0.05) + Math.sin(this.simTime * 5) * 0.09;
+    }
+    if (char.auraRing) char.auraRing.rotation.z += dt * 0.5;
+    this.updateHitFlash(char, dt);
+  }
+
+  private updateHitFlash(char: ArticulatedCharacter, dt: number): void {
+    if (char.hitFlashTimer > 0) {
+      char.hitFlashTimer -= dt;
+      char.primaryMaterials.forEach((m) => {
+        m.emissive.setHex(0xffffff);
+        m.emissiveIntensity = 0.85;
+      });
+    } else {
+      char.primaryMaterials.forEach((m, i) => {
+        m.emissiveIntensity = char.baseEmissives[i] ?? 0;
+      });
+    }
+  }
+
+  private clampToArena(x: number, z: number, maxR: number): { x: number; z: number } {
+    const d = Math.hypot(x, z);
+    if (d <= maxR) return { x, z };
+    return { x: (x / d) * maxR, z: (z / d) * maxR };
+  }
+
+  private emitSnapshot(force: boolean): void {
+    if (!force && this.disposed) return;
+    const hero = HEROES[this.selectedHero];
+    const villain = VILLAINS[this.stage];
+    const profile = buildCombatProfile(this.telemetry);
+    const compActive = isCompanionAllowed(this.stage) && this.companionModel !== null && this.companionHeroId !== null;
+    const compName = compActive && this.companionHeroId ? HEROES[this.companionHeroId].name : '';
+
+    const abilities = (['primary', 'secondary', 'dodge', 'special', 'coop'] as const).map((k) => {
+      const s = hero.abilities[k];
+      const dur = s.cooldown * this.config.cooldownMult;
+      const rem = this.cooldowns[k];
+      return {
+        key: s.key,
+        name: s.name,
+        remaining: Number(rem.toFixed(1)),
+        duration: Number(dur.toFixed(2)),
+        ready: rem <= 0.05,
+        affordable: this.playerResource >= s.resourceCost,
+        cost: s.resourceCost,
+      };
+    });
+
+    const tutorialText = !this.hasMovedTutorial
+      ? 'Move with WASD to dodge incoming attacks'
+      : !this.hasAttackedTutorial
+        ? 'Aim with mouse · Left-click to attack · Q for special'
+        : !this.hasDodgedTutorial
+          ? 'Press Space to dodge through shockwaves'
+          : '';
+
+    const snap: GameUISnapshot = {
+      phase: this.phase,
+      stage: this.stage,
+      stageIndex: STAGE_ORDER.indexOf(this.stage),
+      selectedHero: this.selectedHero,
+      heroName: hero.name,
+      playerHp: Math.round(this.playerHp),
+      playerMaxHp: this.playerMaxHp,
+      playerResource: Math.round(this.playerResource),
+      playerMaxResource: this.playerMaxResource,
+      playerResourceName: hero.resourceName,
+      playerBlocking: this.playerBlocking,
+      abilities,
+      bossName: villain.name,
+      bossTitle: villain.title,
+      bossHp: Math.round(this.bossHp),
+      bossMaxHp: this.bossMaxHp,
+      bossShieldActive: this.bossShieldActive,
+      bossShieldHp: Math.round(this.bossShieldHp),
+      bossShieldMaxHp: this.bossShieldMaxHp,
+      bossAccentHex: villain.accentHex,
+      minionsRemaining: this.minions.length,
+      matchElapsed: Number(this.matchElapsed.toFixed(1)),
+      matchRemaining: Number(Math.max(0, this.config.maxMatchDuration - this.matchElapsed).toFixed(1)),
+      matchMaxDuration: this.config.maxMatchDuration,
+      introTitle: villain.name,
+      introSubtitle: villain.arenaName,
+      introHint: villain.mechanicHint,
+      tutorialText,
+      tutorialVisible: this.stage === 'loki' && this.phase === 'playing' && tutorialText.length > 0 && this.matchElapsed < 22,
+      companionActive: compActive,
+      companionName: compName,
+      companionHeroId: compActive ? this.companionHeroId : null,
+      companionHp: Math.round(this.companionHp),
+      companionMaxHp: this.companionMaxHp,
+      companionDowned: this.companionDowned,
+      companionReviveProgress: Number(this.companionReviveProgress.toFixed(2)),
+      companionDecision: this.aiSnapshot?.decision ?? 'attack',
+      companionSignal: this.aiSnapshot?.reason ?? '',
+      resonanceActive: this.resonanceActive,
+      resonanceRemaining: Number(this.resonanceRemaining.toFixed(1)),
+      resonanceDuration: this.config.coopWindowDuration,
+      resonanceMeter: Number(this.resonanceMeter.toFixed(2)),
+      resonanceCount: this.coopStrikesLanded,
+      resonancePrompt:
+        this.stage === 'doom'
+          ? this.resonanceActive
+            ? 'Dual Resonance active — strike Doom now (E / Q)'
+            : this.activeNodeCount() > 0
+              ? `Break ${this.activeNodeCount()} green pylon(s) with ${compName}`
+              : 'Press E to trigger Dual Resonance'
+          : '',
+      doomAdaptation: this.doomAdaptation,
+      doomAdaptationLabel: this.getAdaptationLabel(this.doomAdaptation),
+      doomAdaptationRemaining: Number(this.doomAdaptationRemaining.toFixed(1)),
+      doomSoloBlockedFlash: this.bossSoloBlockedFlash > 0,
+      coopNodes: this.coopNodes.map((n) => ({
+        id: n.id,
+        active: n.active,
+        hp: Math.max(0, Math.round(n.hp)),
+        maxHp: n.maxHp,
+        destabilized: n.destabilized,
+      })),
+      bannerText: this.bannerTimer > 0 ? this.bannerText : '',
+      bannerTone: this.bannerTone,
+      muted: this.audio.isMuted(),
+      volume: this.audio.getVolume(),
+      graphicsQuality: this.config.graphicsQuality,
+      aiSnapshot: this.aiSnapshot,
+      combatProfile: profile,
+      config: cloneConfig(this.config),
+      summary: this.summary,
+    };
+    this.onSnapshot(snap);
+  }
+
+  public dispose(): void {
+    this.disposed = true;
+    cancelAnimationFrame(this.frameId);
+    window.clearTimeout(this.frameId);
+
+    window.removeEventListener('resize', this.handleResize);
+    window.removeEventListener('keydown', this.handleKeyDown);
+    window.removeEventListener('keyup', this.handleKeyUp);
+    this.renderer.domElement.removeEventListener('pointermove', this.handlePointerMove);
+    this.renderer.domElement.removeEventListener('pointerdown', this.handlePointerDown);
+    window.removeEventListener('pointerup', this.handlePointerUp);
+    this.renderer.domElement.removeEventListener('contextmenu', this.handleContextMenu);
+    this.renderer.domElement.removeEventListener('webglcontextlost', this.handleContextLost);
+
+    this.clearCombatEntities();
+    HERO_LIST.forEach((id) => disposeCharacter(this.showcaseHeroes[id]));
+    if (this.currentArena) disposeArena(this.currentArena);
+    this.vfx.dispose();
+    disposeTextures(this.textures);
+    this.sharedProjGeo.dispose();
+    this.sharedHazardGeo.dispose();
+    this.sharedRingGeo.dispose();
+    this.renderer.dispose();
+    if (this.renderer.domElement.parentNode === this.container) {
+      this.container.removeChild(this.renderer.domElement);
+    }
+  }
+}
