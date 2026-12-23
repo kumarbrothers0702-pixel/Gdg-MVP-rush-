@@ -63,6 +63,10 @@ Chronological record of all code changes, model organization, GitHub push/pull s
    - Added **Back** button inside the **Change Hero** (`mode === 'select'`) dock (`src/components/TitleAndSelect.tsx`, wired in `src/App.tsx`).
    - Created `FEATURES.md` (complete feature catalog) and `MEMORY.md` (this full project log).
 
+8. **White-Out Character Hit-Flash Fix**
+   - **Root Cause:** `updateHitFlash()` in `src/game/engine.ts` overwrote `m.emissive.setHex(0xffffff)` on hit without restoring the original emissive color afterward. Because glTF `.glb` materials commonly ship with `emissiveIntensity = 1.0` and black emissive color, taking a single hit turned textured models (e.g. Surtur, Thor) solid white permanently.
+   - **Fix:** Removed material emissive mutation completely from `updateHitFlash()` so characters never white out; hit feedback remains crisp via VFX bursts, camera shake, audio, and health bars.
+
 ---
 
 ## 2. Current `public/models/` File Map (13 Active `.glb` Models)

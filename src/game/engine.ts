@@ -3182,16 +3182,9 @@ export class AvengersRushEngine {
   }
 
   private updateHitFlash(char: ArticulatedCharacter, dt: number): void {
+    // Keep original character textures intact (no white material flash on hit)
     if (char.hitFlashTimer > 0) {
-      char.hitFlashTimer -= dt;
-      char.primaryMaterials.forEach((m) => {
-        m.emissive.setHex(0xffffff);
-        m.emissiveIntensity = 0.85;
-      });
-    } else {
-      char.primaryMaterials.forEach((m, i) => {
-        m.emissiveIntensity = char.baseEmissives[i] ?? 0;
-      });
+      char.hitFlashTimer = Math.max(0, char.hitFlashTimer - dt);
     }
   }
 
