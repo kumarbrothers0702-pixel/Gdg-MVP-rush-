@@ -1,16 +1,21 @@
-import { useEffect, useRef, useState } from 'react';
+import { ChangeEvent, DragEvent, useEffect, useRef, useState } from 'react';
+import { Upload } from 'lucide-react';
 import { DevInspector } from './components/DevInspector';
 import { EndScreen } from './components/EndScreen';
 import { GameHUD } from './components/GameHUD';
+import { ModelViewerOverlay } from './components/ModelViewerOverlay';
 import { TitleAndSelect } from './components/TitleAndSelect';
+import { getSlotDisplayName } from './game/customModels';
 import { AvengersRushEngine } from './game/engine';
-import { GameConfig, GameUISnapshot, GraphicsQuality, HeroId, StageId } from './game/types';
+import { CharacterSlotId, GameConfig, GameUISnapshot, GraphicsQuality, HeroId, StageId } from './game/types';
 
 export default function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<AvengersRushEngine | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [snap, setSnap] = useState<GameUISnapshot | null>(null);
   const [devOpen, setDevOpen] = useState(false);
+  const [draggingFile, setDraggingFile] = useState(false);
 
   useEffect(() => {
     if (!mountRef.current) return;
@@ -37,6 +42,8 @@ export default function App() {
   const handleSelectHero = (id: HeroId) => engineRef.current?.selectHero(id);
   const handleStart = (id: HeroId) => engineRef.current?.startMatch(id);
   const handleOpenSelect = () => engineRef.current?.openHeroSelect();
+  const handleOpenViewer = () => engineRef.current?.openModelViewer('ironman');
+  const handleCloseViewer = () => engineRef.current?.closeModelViewer();
   const handleChangeHero = () => engineRef.current?.returnToSelect();
   const handleRestart = () => engineRef.current?.restartMatch();
   const handleToggleMute = () => {
@@ -53,10 +60,79 @@ export default function App() {
     engineRef.current?.triggerTouchAction(action);
   };
 
+  const handleSelectSlot = (slotId: CharacterSlotId) =>
+    engineRef.current?.selectViewerSlot(slotId);
+
+  const getActiveUploadSlot = (): CharacterSlotId =>
+    snap?.phase === 'viewer' ? snap.viewerTargetSlot : 'ironman';
+
+  const triggerUpload = () => {
+    fileInputRef.current?.click();
+  };
+
+  const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      engineRef.current?.loadCustomGLBFile(file, getActiveUploadSlot());
+    }
+    e.target.value = '';
+  };
+
+  const handleDragOver = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    if (!draggingFile) setDraggingFile(true);
+  };
+
+  const handleDragLeave = (e: DragEvent<HTMLDivElement>) => {
+    if (e.currentTarget === e.target) {
+      setDraggingFile(false);
+    }
+  };
+
+  const handleDrop = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setDraggingFile(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file) {
+      engineRef.current?.loadCustomGLBFile(file, getActiveUploadSlot());
+    }
+  };
+
+  const activeDropName = getSlotDisplayName(getActiveUploadSlot());
+
   return (
-    <div className="relative h-screen w-screen overflow-hidden bg-[#0b0e14]">
+    <div
+      className="relative h-screen w-screen overflow-hidden bg-[#0b0e14]"
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+    >
+      {/* Hidden local .glb file picker */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".glb,.gltf"
+        onChange={handleFileChange}
+        className="hidden"
+      />
+
       {/* Isolated WebGL canvas container — never torn down by HUD re-renders */}
       <div ref={mountRef} className="h-full w-full" />
+
+      {/* Drag & drop overlay for active Character aesthetic hero/villain .glb */}
+      {draggingFile && (
+        <div className="pointer-events-none fixed inset-0 z-40 flex items-center justify-center border-4 border-dashed border-amber-400 bg-[rgba(10,14,22,0.78)]">
+          <div className="flex flex-col items-center gap-2 text-center">
+            <Upload className="h-10 w-10 text-amber-400" />
+            <div className="font-display text-2xl font-bold text-white">
+              Drop .glb Model for {activeDropName}
+            </div>
+            <p className="text-sm text-slate-300">
+              Loads via GLTFLoader, centers on screen, plays embedded animations & equips {activeDropName}
+            </p>
+          </div>
+        </div>
+      )}
 
       {snap && (snap.phase === 'title' || snap.phase === 'select') && (
         <TitleAndSelect
@@ -64,11 +140,34 @@ export default function App() {
           selectedHero={snap.selectedHero}
           muted={snap.muted}
           graphicsQuality={snap.graphicsQuality}
+          customModelSlots={snap.customModelSlots}
           onOpenSelect={handleOpenSelect}
+          onOpenViewer={handleOpenViewer}
+          onTriggerUpload={triggerUpload}
           onSelectHero={handleSelectHero}
           onStart={handleStart}
           onToggleMute={handleToggleMute}
           onQualityChange={handleQualityChange}
+        />
+      )}
+
+      {snap && snap.phase === 'viewer' && (
+        <ModelViewerOverlay
+          snap={snap}
+          onTriggerUpload={triggerUpload}
+          onClose={handleCloseViewer}
+          onSelectSlot={handleSelectSlot}
+          onPlayHero={handleStart}
+          onFightVillain={handleJumpStage}
+          onSelectClip={(idx) => engineRef.current?.setViewerClip(idx)}
+          onTogglePlaying={() =>
+            engineRef.current?.setViewerPlaying(!(snap.customModel?.animationPlaying ?? true))
+          }
+          onToggleAutoRotate={() =>
+            engineRef.current?.setViewerAutoRotate(!snap.viewerAutoRotate)
+          }
+          onResetView={() => engineRef.current?.resetViewerCamera()}
+          onClearModel={() => engineRef.current?.clearCustomGLB(snap.viewerTargetSlot)}
         />
       )}
 

@@ -17,6 +17,8 @@ export interface ArticulatedCharacter {
   primaryMaterials: THREE.MeshStandardMaterial[];
   hitFlashTimer: number;
   baseEmissives: number[];
+  mixer?: THREE.AnimationMixer;
+  isCustom?: boolean;
 }
 
 function makeMat(
@@ -813,6 +815,9 @@ export function buildCoopNodeModel(runeRingTex: THREE.Texture): {
 }
 
 export function disposeCharacter(char: ArticulatedCharacter): void {
+  if (char.mixer) {
+    char.mixer.stopAllAction();
+  }
   char.root.traverse((obj) => {
     if ((obj as THREE.Mesh).isMesh) {
       const m = obj as THREE.Mesh;

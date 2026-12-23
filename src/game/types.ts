@@ -2,9 +2,14 @@ export type HeroId = 'ironman' | 'captain' | 'thor';
 
 export type StageId = 'loki' | 'ultron' | 'thanos' | 'doom';
 
+export type CharacterSlotId = HeroId | StageId;
+
+export type CharacterCategory = 'heroes' | 'villains';
+
 export type GamePhase =
   | 'title'
   | 'select'
+  | 'viewer'
   | 'playing'
   | 'intro'
   | 'fracture'
@@ -279,7 +284,27 @@ export interface GameUISnapshot {
   aiSnapshot: AIDecisionSnapshot | null;
   combatProfile: PlayerCombatProfile;
   config: GameConfig;
+  // Custom .glb 3D model viewer & override state
+  viewerTargetSlot: CharacterSlotId;
+  customModelSlots: CharacterSlotId[];
+  customModel: CustomModelInfo | null;
+  customModelLoading: boolean;
+  customModelError: string | null;
+  viewerAutoRotate: boolean;
   summary: EndSummary | null;
+}
+
+export interface CustomModelInfo {
+  slotId: CharacterSlotId;
+  kind: 'hero' | 'villain';
+  displayName: string;
+  fileName: string;
+  animations: string[];
+  activeClipIndex: number;
+  animationPlaying: boolean;
+  meshCount: number;
+  triangleCount: number;
+  appliedInGame: boolean;
 }
 
 export interface MatchRulesState {

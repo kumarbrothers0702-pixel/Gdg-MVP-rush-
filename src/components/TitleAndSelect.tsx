@@ -1,4 +1,4 @@
-import { Volume2, VolumeX } from 'lucide-react';
+import { Box, Upload, Volume2, VolumeX } from 'lucide-react';
 import { HERO_LIST, HEROES } from '../game/heroes';
 import { GraphicsQuality, HeroId } from '../game/types';
 
@@ -7,7 +7,10 @@ interface TitleAndSelectProps {
   selectedHero: HeroId;
   muted: boolean;
   graphicsQuality: GraphicsQuality;
+  customModelSlots: string[];
   onOpenSelect: () => void;
+  onOpenViewer: () => void;
+  onTriggerUpload: () => void;
   onSelectHero: (id: HeroId) => void;
   onStart: (id: HeroId) => void;
   onToggleMute: () => void;
@@ -19,7 +22,10 @@ export function TitleAndSelect({
   selectedHero,
   muted,
   graphicsQuality,
+  customModelSlots,
   onOpenSelect,
+  onOpenViewer,
+  onTriggerUpload,
   onSelectHero,
   onStart,
   onToggleMute,
@@ -44,7 +50,23 @@ export function TitleAndSelect({
         </div>
 
         <div className="pointer-events-auto flex items-center gap-2">
-          <div className="flex items-center rounded-md border border-slate-700/80 bg-[rgba(11,15,23,0.82)] p-0.5">
+          <button
+            type="button"
+            onClick={onOpenViewer}
+            className="flex items-center gap-1.5 rounded-md border border-slate-600/80 bg-[rgba(11,15,23,0.86)] px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:border-slate-400 hover:text-white whitespace-nowrap"
+          >
+            <Box className="h-3.5 w-3.5" />
+            Character aesthetic
+          </button>
+          <button
+            type="button"
+            onClick={onTriggerUpload}
+            className="flex items-center gap-1.5 rounded-md bg-amber-500 px-3.5 py-1.5 text-xs font-bold text-slate-950 transition-colors hover:bg-amber-400 whitespace-nowrap"
+          >
+            <Upload className="h-3.5 w-3.5" />
+            Upload .glb Model
+          </button>
+          <div className="hidden sm:flex items-center rounded-md border border-slate-700/80 bg-[rgba(11,15,23,0.82)] p-0.5">
             {(['low', 'medium', 'high'] as GraphicsQuality[]).map((q) => (
               <button
                 key={q}
@@ -128,7 +150,9 @@ export function TitleAndSelect({
                       }`}
                     >
                       <div className="font-display text-sm font-bold leading-tight">{h.name}</div>
-                      <div className="text-xs text-slate-400 mt-0.5">{h.archetype}</div>
+                      <div className="text-xs text-slate-400 mt-0.5 truncate max-w-[140px]">
+                        {customModelSlots.includes(id) ? 'Custom GLB equipped' : h.archetype}
+                      </div>
                     </button>
                   );
                 })}
