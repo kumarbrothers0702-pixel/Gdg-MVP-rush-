@@ -27,6 +27,48 @@ export default defineConfig(() => {
           }
         },
       },
+      // Auto-discovers permanent character .glb/.gltf files placed in public/models/
+      // so startup only fetches files that actually exist (zero 404 requests).
+      {
+        name: 'discover-public-models',
+        resolveId(id: string) {
+          if (id === 'virtual:bundled-models') {
+            return '\0virtual:bundled-models';
+          }
+          return null;
+        },
+        load(id: string) {
+          if (id !== '\0virtual:bundled-models') return null;
+          const validSlots = new Set([
+            'ironman',
+            'captain',
+            'thor',
+            'loki',
+            'ultron',
+            'thanos',
+            'doom',
+          ]);
+          const modelsDir = path.resolve(__dirname, 'public/models');
+          const entries: Array<{slotId: string; url: string; fileName: string}> = [];
+          const seenSlots = new Set<string>();
+          if (fs.existsSync(modelsDir)) {
+            const files = fs.readdirSync(modelsDir).sort();
+            for (const file of files) {
+              const match = /^([a-z0-9_-]+)\.(glb|gltf)$/i.exec(file);
+              if (!match) continue;
+              const slotId = match[1].toLowerCase();
+              if (!validSlots.has(slotId) || seenSlots.has(slotId)) continue;
+              seenSlots.add(slotId);
+              entries.push({
+                slotId,
+                url: `/models/${file}`,
+                fileName: file,
+              });
+            }
+          }
+          return `export const BUNDLED_MODELS = ${JSON.stringify(entries)};`;
+        },
+      },
     ],
     // Pre-bundle pre-installed React hook libraries at boot so lazy discovery
     // with HMR disabled cannot split React across mismatched .vite/deps hashes.

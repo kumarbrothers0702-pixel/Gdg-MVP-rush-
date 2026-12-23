@@ -56,6 +56,7 @@ export interface CustomGLBAsset {
   kind: 'hero' | 'villain';
   fileName: string;
   objectUrl: string;
+  isObjectUrl: boolean;
   root: THREE.Group;
   animations: THREE.AnimationClip[];
   meshCount: number;
@@ -79,22 +80,19 @@ function makeContactShadow(tex: THREE.Texture, radius = 1.05): THREE.Mesh {
   return mesh;
 }
 
-/**
- * Loads a local .glb (or .gltf) File via URL.createObjectURL(file) and GLTFLoader.
- * Centers X/Z on the origin, grounds bottom-center flush at Y=0, and scales to targetHeight.
- */
-export function loadGLBFromFile(
-  file: File,
-  slotId: CharacterSlotId = 'ironman',
-  targetHeight = getSlotTargetHeight(slotId),
-  enableShadows = true
+function loadGLBFromSource(
+  url: string,
+  fileName: string,
+  isObjectUrl: boolean,
+  slotId: CharacterSlotId,
+  targetHeight: number,
+  enableShadows: boolean
 ): Promise<CustomGLBAsset> {
-  const objectUrl = URL.createObjectURL(file);
   const loader = new GLTFLoader();
 
   return new Promise((resolve, reject) => {
     loader.load(
-      objectUrl,
+      url,
       (gltf) => {
         try {
           const source = gltf.scene;
@@ -156,8 +154,9 @@ export function loadGLBFromFile(
           resolve({
             slotId,
             kind: isHeroSlot(slotId) ? 'hero' : 'villain',
-            fileName: file.name,
-            objectUrl,
+            fileName,
+            objectUrl: url,
+            isObjectUrl,
             root: wrapper,
             animations: gltf.animations ?? [],
             meshCount,
@@ -166,17 +165,44 @@ export function loadGLBFromFile(
             boundingRadius: Math.max(0.9, finalSphere.radius),
           });
         } catch (err) {
-          URL.revokeObjectURL(objectUrl);
+          if (isObjectUrl) URL.revokeObjectURL(url);
           reject(err);
         }
       },
       undefined,
       (error) => {
-        URL.revokeObjectURL(objectUrl);
+        if (isObjectUrl) URL.revokeObjectURL(url);
         reject(error);
       }
     );
   });
+}
+
+/**
+ * Loads a local .glb (or .gltf) File via URL.createObjectURL(file) and GLTFLoader.
+ * Centers X/Z on the origin, grounds bottom-center flush at Y=0, and scales to targetHeight.
+ */
+export function loadGLBFromFile(
+  file: File,
+  slotId: CharacterSlotId = 'ironman',
+  targetHeight = getSlotTargetHeight(slotId),
+  enableShadows = true
+): Promise<CustomGLBAsset> {
+  const objectUrl = URL.createObjectURL(file);
+  return loadGLBFromSource(objectUrl, file.name, true, slotId, targetHeight, enableShadows);
+}
+
+/**
+ * Loads a bundled permanent .glb/.gltf model from public/models/ by URL.
+ */
+export function loadGLBFromUrl(
+  url: string,
+  fileName: string,
+  slotId: CharacterSlotId,
+  targetHeight = getSlotTargetHeight(slotId),
+  enableShadows = true
+): Promise<CustomGLBAsset> {
+  return loadGLBFromSource(url, fileName, false, slotId, targetHeight, enableShadows);
 }
 
 /**
@@ -312,7 +338,9 @@ export function buildCustomCharacterRig(
 export const buildCustomHeroRig = buildCustomCharacterRig;
 
 export function disposeGLBAsset(asset: CustomGLBAsset): void {
-  URL.revokeObjectURL(asset.objectUrl);
+  if (asset.isObjectUrl) {
+    URL.revokeObjectURL(asset.objectUrl);
+  }
   const seenTex = new Set<THREE.Texture>();
   asset.root.traverse((obj) => {
     if ((obj as THREE.Mesh).isMesh) {

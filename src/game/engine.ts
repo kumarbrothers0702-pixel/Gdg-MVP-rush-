@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { BUNDLED_MODELS } from 'virtual:bundled-models';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { BuiltArena, buildArena, disposeArena } from './arenas';
@@ -33,6 +34,7 @@ import {
   getSlotTargetHeight,
   isHeroSlot,
   loadGLBFromFile,
+  loadGLBFromUrl,
 } from './customModels';
 import {
   ArticulatedCharacter,
@@ -404,9 +406,41 @@ export class AvengersRushEngine {
 
     this.bindEvents();
     this.emitSnapshot(true);
+    void this.loadBundledModels();
 
     this.lastTs = performance.now();
     this.scheduleNextTick();
+  }
+
+  private async loadBundledModels(): Promise<void> {
+    if (BUNDLED_MODELS.length === 0) return;
+    await Promise.all(
+      BUNDLED_MODELS.map(async (entry) => {
+        try {
+          const asset = await loadGLBFromUrl(
+            entry.url,
+            entry.fileName,
+            entry.slotId,
+            getSlotTargetHeight(entry.slotId),
+            !this.isSoftwareGl
+          );
+          if (this.disposed || this.customAssets[entry.slotId]) {
+            disposeGLBAsset(asset);
+            return;
+          }
+          this.customAssets[entry.slotId] = asset;
+          if (isHeroSlot(entry.slotId)) {
+            this.replaceShowcaseHero(entry.slotId);
+          }
+          if (this.phase === 'viewer' && this.viewerTargetSlot === entry.slotId) {
+            this.mountViewerModel(entry.slotId);
+          }
+          this.emitSnapshot(true);
+        } catch {
+          // Keep procedural fallback if a bundled GLB fails to parse
+        }
+      })
+    );
   }
 
   private bindEvents(): void {

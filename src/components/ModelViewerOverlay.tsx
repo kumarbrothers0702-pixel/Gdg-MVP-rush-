@@ -197,7 +197,9 @@ export function ModelViewerOverlay({
                 </div>
                 <div className="text-[11px] text-slate-400 mt-0.5">
                   Drag to orbit · Scroll to zoom · Right-drag to pan
-                  {info ? ` · Active for ${activeName} in game` : ' · Session preview only'}
+                  {info
+                    ? ` · Active for ${activeName} in game`
+                    : ` · Save to public/models/${activeSlot}.glb to make permanent`}
                 </div>
               </div>
 
