@@ -1,32 +1,80 @@
 import * as THREE from 'three';
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 import { HEROES } from './heroes';
 import { ArticulatedCharacter } from './models';
-import { CharacterSlotId, HeroId, StageId } from './types';
+import {
+  CharacterCategory,
+  CharacterSlotId,
+  HeroId,
+  ModelVariant,
+  SpecialBossId,
+  StageId,
+} from './types';
 import { VILLAINS } from './villains';
 
 export const VILLAIN_SLOTS: StageId[] = ['loki', 'ultron', 'thanos', 'doom'];
 export const HERO_SLOTS: HeroId[] = ['ironman', 'captain', 'thor'];
+export const SPECIAL_SLOTS: SpecialBossId[] = ['gojira', 'hela', 'surtur'];
 
 export function isHeroSlot(slotId: CharacterSlotId): slotId is HeroId {
   return slotId === 'ironman' || slotId === 'captain' || slotId === 'thor';
 }
 
+export function isSpecialSlot(slotId: CharacterSlotId): slotId is SpecialBossId {
+  return slotId === 'gojira' || slotId === 'hela' || slotId === 'surtur';
+}
+
+export function getSlotCategory(slotId: CharacterSlotId): CharacterCategory {
+  if (isHeroSlot(slotId)) return 'heroes';
+  if (isSpecialSlot(slotId)) return 'special';
+  return 'villains';
+}
+
 export function getSlotDisplayName(slotId: CharacterSlotId): string {
-  return isHeroSlot(slotId) ? HEROES[slotId].name : VILLAINS[slotId].name;
+  if (isHeroSlot(slotId)) return HEROES[slotId].name;
+  if (slotId === 'gojira') return 'Godzilla';
+  if (slotId === 'hela') return 'Hela';
+  if (slotId === 'surtur') return 'Surtur';
+  return VILLAINS[slotId].name;
+}
+
+export function getSlotVariantLabel(slotId: CharacterSlotId, variant: ModelVariant): string {
+  if (variant === 'base') {
+    if (slotId === 'thor') return 'Unworthy Thor';
+    return 'Base Skin';
+  }
+  switch (slotId) {
+    case 'thor':
+      return 'King Thor';
+    case 'loki':
+      return 'Magic Supremacy';
+    case 'ultron':
+      return 'Upgraded Pack';
+    case 'thanos':
+      return 'Alt Skin';
+    default:
+      return 'Power-Up Skin';
+  }
 }
 
 export function getSlotTargetHeight(slotId: CharacterSlotId): number {
   switch (slotId) {
     case 'loki':
       return 2.35;
+    case 'hela':
+      return 2.48;
     case 'ultron':
       return 2.7;
     case 'doom':
       return 2.95;
     case 'thanos':
       return 3.25;
+    case 'gojira':
+      return 4.9;
+    case 'surtur':
+      return 5.15;
     default:
       return 2.18;
   }
@@ -48,12 +96,19 @@ export function getSlotAccentHex(slotId: CharacterSlotId): number {
       return 0xa855f7;
     case 'doom':
       return 0x22c55e;
+    case 'gojira':
+      return 0x38bdf8;
+    case 'hela':
+      return 0x10b981;
+    case 'surtur':
+      return 0xf97316;
   }
 }
 
 export interface CustomGLBAsset {
   slotId: CharacterSlotId;
-  kind: 'hero' | 'villain';
+  variant: ModelVariant;
+  kind: 'hero' | 'villain' | 'special';
   fileName: string;
   objectUrl: string;
   isObjectUrl: boolean;
@@ -80,15 +135,78 @@ function makeContactShadow(tex: THREE.Texture, radius = 1.05): THREE.Mesh {
   return mesh;
 }
 
+let sharedDracoLoader: DRACOLoader | null = null;
+
+function getSharedDracoLoader(): DRACOLoader {
+  if (!sharedDracoLoader) {
+    sharedDracoLoader = new DRACOLoader();
+    sharedDracoLoader.setDecoderPath('/draco/gltf/');
+  }
+  return sharedDracoLoader;
+}
+
+/**
+ * Lightweight compatibility plugin for KHR_materials_pbrSpecularGlossiness (removed from modern
+ * Three.js GLTFLoader). Converts diffuseTexture/diffuseFactor/glossinessFactor to MeshStandardMaterial
+ * so legacy models like thanos.glb render with full textures instead of failing to parse.
+ */
+function registerSpecGlossFallback(loader: GLTFLoader): void {
+  loader.register((parser) => ({
+    name: 'KHR_materials_pbrSpecularGlossiness',
+    getMaterialType: () => THREE.MeshStandardMaterial,
+    extendMaterialParams: (
+      materialIndex: number,
+      materialParams: Record<string, unknown>
+    ): Promise<unknown> => {
+      const matDef = (
+        parser.json as {
+          materials?: Array<{
+            extensions?: {
+              KHR_materials_pbrSpecularGlossiness?: {
+                diffuseFactor?: number[];
+                glossinessFactor?: number;
+                diffuseTexture?: { index: number };
+                specularGlossinessTexture?: { index: number };
+              };
+            };
+          }>;
+        }
+      ).materials?.[materialIndex];
+      const ext = matDef?.extensions?.KHR_materials_pbrSpecularGlossiness;
+      if (!ext) return Promise.resolve();
+
+      const pending: Promise<unknown>[] = [];
+      if (Array.isArray(ext.diffuseFactor) && ext.diffuseFactor.length >= 3) {
+        const [r, g, b, a = 1] = ext.diffuseFactor;
+        materialParams.color = new THREE.Color().setRGB(r, g, b, THREE.LinearSRGBColorSpace);
+        if (a < 1) {
+          materialParams.opacity = a;
+        }
+      }
+      const gloss = typeof ext.glossinessFactor === 'number' ? ext.glossinessFactor : 0.4;
+      materialParams.metalness = 0.25;
+      materialParams.roughness = THREE.MathUtils.clamp(1.0 - gloss * 0.65, 0.28, 0.9);
+
+      if (ext.diffuseTexture) {
+        pending.push(parser.assignTexture(materialParams, 'map', ext.diffuseTexture, THREE.SRGBColorSpace));
+      }
+      return pending.length > 0 ? Promise.all(pending) : Promise.resolve();
+    },
+  }));
+}
+
 function loadGLBFromSource(
   url: string,
   fileName: string,
   isObjectUrl: boolean,
   slotId: CharacterSlotId,
+  variant: ModelVariant,
   targetHeight: number,
   enableShadows: boolean
 ): Promise<CustomGLBAsset> {
   const loader = new GLTFLoader();
+  loader.setDRACOLoader(getSharedDracoLoader());
+  registerSpecGlossFallback(loader);
 
   return new Promise((resolve, reject) => {
     loader.load(
@@ -153,7 +271,8 @@ function loadGLBFromSource(
 
           resolve({
             slotId,
-            kind: isHeroSlot(slotId) ? 'hero' : 'villain',
+            variant,
+            kind: getSlotCategory(slotId) === 'heroes' ? 'hero' : isSpecialSlot(slotId) ? 'special' : 'villain',
             fileName,
             objectUrl: url,
             isObjectUrl,
@@ -186,10 +305,11 @@ export function loadGLBFromFile(
   file: File,
   slotId: CharacterSlotId = 'ironman',
   targetHeight = getSlotTargetHeight(slotId),
-  enableShadows = true
+  enableShadows = true,
+  variant: ModelVariant = 'base'
 ): Promise<CustomGLBAsset> {
   const objectUrl = URL.createObjectURL(file);
-  return loadGLBFromSource(objectUrl, file.name, true, slotId, targetHeight, enableShadows);
+  return loadGLBFromSource(objectUrl, file.name, true, slotId, variant, targetHeight, enableShadows);
 }
 
 /**
@@ -200,9 +320,10 @@ export function loadGLBFromUrl(
   fileName: string,
   slotId: CharacterSlotId,
   targetHeight = getSlotTargetHeight(slotId),
-  enableShadows = true
+  enableShadows = true,
+  variant: ModelVariant = 'base'
 ): Promise<CustomGLBAsset> {
-  return loadGLBFromSource(url, fileName, false, slotId, targetHeight, enableShadows);
+  return loadGLBFromSource(url, fileName, false, slotId, variant, targetHeight, enableShadows);
 }
 
 /**
@@ -261,16 +382,24 @@ export function buildCustomCharacterRig(
     action.reset().play();
   }
 
-  // Subtle floor ring sized to match heroes vs bosses for spatial readability
-  const isBoss = asset.kind === 'villain';
+  // Subtle floor ring sized to match heroes vs bosses vs kaiju/Surtur for spatial readability
+  const isBoss = asset.kind !== 'hero';
   const ringSize =
-    asset.slotId === 'thanos' ? 3.8 : asset.slotId === 'doom' ? 3.5 : isBoss ? 3.05 : 2.15;
+    asset.slotId === 'gojira' || asset.slotId === 'surtur'
+      ? 5.6
+      : asset.slotId === 'thanos'
+        ? 3.8
+        : asset.slotId === 'doom'
+          ? 3.5
+          : isBoss
+            ? 3.05
+            : 2.15;
   const auraColor = getSlotAccentHex(asset.slotId);
   const auraMat = new THREE.MeshBasicMaterial({
     map: runeRingTex,
     color: auraColor,
     transparent: true,
-    opacity: isBoss ? 0.42 : 0.34,
+    opacity: isBoss ? 0.44 : 0.34,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
   });
@@ -282,7 +411,15 @@ export function buildCustomCharacterRig(
   root.add(auraRing);
 
   const shadowRadius =
-    asset.slotId === 'thanos' ? 1.8 : asset.slotId === 'doom' ? 1.6 : isBoss ? 1.4 : 0.98;
+    asset.slotId === 'gojira' || asset.slotId === 'surtur'
+      ? 2.75
+      : asset.slotId === 'thanos'
+        ? 1.8
+        : asset.slotId === 'doom'
+          ? 1.6
+          : isBoss
+            ? 1.4
+            : 0.98;
   const contactShadow = makeContactShadow(contactShadowTex, shadowRadius);
   root.add(contactShadow);
 

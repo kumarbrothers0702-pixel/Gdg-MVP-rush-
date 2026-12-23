@@ -32,7 +32,9 @@ import {
   disposeGLBAsset,
   getSlotDisplayName,
   getSlotTargetHeight,
+  getSlotVariantLabel,
   isHeroSlot,
+  isSpecialSlot,
   loadGLBFromFile,
   loadGLBFromUrl,
 } from './customModels';
@@ -56,6 +58,9 @@ import {
   GameUISnapshot,
   GraphicsQuality,
   HeroId,
+  ModelVariant,
+  SpecialBossId,
+  SpecialEventId,
   StageId,
   TelemetryState,
 } from './types';
@@ -181,9 +186,11 @@ export class AvengersRushEngine {
   private viewerAutoRotate = true;
   private viewerReturnPhase: GamePhase = 'title';
   private customAssets: Partial<Record<CharacterSlotId, CustomGLBAsset>> = {};
+  private customAltAssets: Partial<Record<CharacterSlotId, CustomGLBAsset>> = {};
   private customModelLoading = false;
   private customModelError: string | null = null;
   private viewerTargetSlot: CharacterSlotId = 'ironman';
+  private viewerTargetVariant: ModelVariant = 'base';
 
   // Game state
   private config: GameConfig = cloneConfig(DEFAULT_CONFIG);
@@ -191,6 +198,11 @@ export class AvengersRushEngine {
   private previousPhase: GamePhase = 'playing';
   private selectedHero: HeroId = 'ironman';
   private stage: StageId = 'loki';
+  private specialEvent: SpecialEventId | null = null;
+  private activeSpecialBoss: SpecialBossId | null = null;
+  private bossTransformed = false;
+  private heroTransformed = false;
+  private heroPowerupDamageMult = 1.0;
   private matchElapsed = 0;
   private introTimer = 0;
   private fractureTimer = 0;
@@ -422,22 +434,39 @@ export class AvengersRushEngine {
             entry.fileName,
             entry.slotId,
             getSlotTargetHeight(entry.slotId),
-            !this.isSoftwareGl
+            !this.isSoftwareGl,
+            entry.variant
           );
-          if (this.disposed || this.customAssets[entry.slotId]) {
+          const targetMap = entry.variant === 'alt' ? this.customAltAssets : this.customAssets;
+          if (this.disposed || targetMap[entry.slotId]) {
             disposeGLBAsset(asset);
             return;
           }
-          this.customAssets[entry.slotId] = asset;
-          if (isHeroSlot(entry.slotId)) {
+          targetMap[entry.slotId] = asset;
+          if (entry.variant === 'base' && isHeroSlot(entry.slotId)) {
             this.replaceShowcaseHero(entry.slotId);
           }
-          if (this.phase === 'viewer' && this.viewerTargetSlot === entry.slotId) {
-            this.mountViewerModel(entry.slotId);
+          if (
+            this.phase === 'viewer' &&
+            this.viewerTargetSlot === entry.slotId &&
+            this.viewerTargetVariant === entry.variant
+          ) {
+            this.mountViewerModel(entry.slotId, entry.variant);
           }
           this.emitSnapshot(true);
-        } catch {
-          // Keep procedural fallback if a bundled GLB fails to parse
+        } catch (err) {
+          console.error(`Failed to load bundled model ${entry.url}:`, err);
+          if (
+            this.phase === 'viewer' &&
+            this.viewerTargetSlot === entry.slotId &&
+            this.viewerTargetVariant === entry.variant
+          ) {
+            this.customModelError =
+              err instanceof Error
+                ? `Failed to load ${entry.fileName}: ${err.message}`
+                : `Failed to load ${entry.fileName}`;
+            this.emitSnapshot(true);
+          }
         }
       })
     );
@@ -635,10 +664,14 @@ export class AvengersRushEngine {
     }
   }
 
-  private mountViewerModel(slotId: CharacterSlotId): void {
+  private mountViewerModel(slotId: CharacterSlotId, variant: ModelVariant = 'base'): void {
     this.clearViewerModel();
     this.viewerTargetSlot = slotId;
-    const asset = this.customAssets[slotId];
+    this.viewerTargetVariant = variant;
+    const asset =
+      variant === 'alt'
+        ? this.customAltAssets[slotId] ?? this.customAssets[slotId]
+        : this.customAssets[slotId];
 
     if (asset) {
       const rig = buildCustomCharacterRig(asset, this.textures.contactShadow, this.textures.runeRing);
@@ -660,6 +693,13 @@ export class AvengersRushEngine {
       this.viewerModel = rig.root;
       this.viewerGroup.add(this.viewerModel);
       this.resetViewerCamera(1.35, 1.08);
+    } else if (isSpecialSlot(slotId)) {
+      const fallbackStage: StageId = slotId === 'gojira' ? 'thanos' : slotId === 'hela' ? 'loki' : 'doom';
+      const rig = buildBossModel(fallbackStage, this.textures.contactShadow, this.textures.runeRing);
+      this.viewerModel = rig.root;
+      this.viewerGroup.add(this.viewerModel);
+      const targetH = getSlotTargetHeight(slotId);
+      this.resetViewerCamera(targetH * 0.58, targetH * 0.5);
     } else {
       const rig = buildBossModel(slotId, this.textures.contactShadow, this.textures.runeRing);
       this.viewerModel = rig.root;
@@ -670,22 +710,22 @@ export class AvengersRushEngine {
     }
   }
 
-  public selectViewerSlot(slotId: CharacterSlotId): void {
+  public selectViewerSlot(slotId: CharacterSlotId, variant: ModelVariant = 'base'): void {
     this.audio.unlock();
     this.customModelError = null;
     if (isHeroSlot(slotId)) {
       this.selectedHero = slotId;
     }
     if (this.phase !== 'viewer') {
-      this.openModelViewer(slotId);
+      this.openModelViewer(slotId, variant);
       return;
     }
-    this.mountViewerModel(slotId);
+    this.mountViewerModel(slotId, variant);
     this.audio.lightHit();
     this.emitSnapshot(true);
   }
 
-  public openModelViewer(slotId: CharacterSlotId = 'ironman'): void {
+  public openModelViewer(slotId: CharacterSlotId = 'ironman', variant: ModelVariant = 'base'): void {
     this.audio.unlock();
     if (this.phase !== 'viewer') {
       this.viewerReturnPhase = this.phase === 'playing' || this.phase === 'paused' ? 'select' : this.phase;
@@ -700,7 +740,7 @@ export class AvengersRushEngine {
     this.clearCombatEntities();
     this.viewerGroup.visible = true;
     this.applyStudioLighting();
-    this.mountViewerModel(slotId);
+    this.mountViewerModel(slotId, variant);
     this.orbitControls.enabled = true;
     this.orbitControls.autoRotate = !this.isSoftwareGl && this.viewerAutoRotate;
     this.emitSnapshot(true);
@@ -720,10 +760,13 @@ export class AvengersRushEngine {
 
   public resetViewerCamera(radiusHint?: number, targetY?: number): void {
     const fallbackH = getSlotTargetHeight(this.viewerTargetSlot);
-    const asset = this.customAssets[this.viewerTargetSlot];
+    const asset =
+      this.viewerTargetVariant === 'alt'
+        ? this.customAltAssets[this.viewerTargetSlot] ?? this.customAssets[this.viewerTargetSlot]
+        : this.customAssets[this.viewerTargetSlot];
     const r = radiusHint ?? (asset ? asset.boundingRadius : fallbackH * 0.62);
     const y = targetY ?? (asset ? asset.normalizedHeight * 0.5 : fallbackH * 0.5);
-    const dist = Math.max(3.6, Math.min(9.5, r * 2.85));
+    const dist = Math.max(3.6, Math.min(13.5, r * 2.95));
     this.camera.position.set(dist * 0.42, dist * 0.46, dist);
     this.orbitControls.target.set(0, y, 0);
     this.orbitControls.update();
@@ -791,10 +834,16 @@ export class AvengersRushEngine {
     return buildBossModel(stage, this.textures.contactShadow, this.textures.runeRing);
   }
 
-  public async loadCustomGLBFile(file: File, targetSlot?: CharacterSlotId): Promise<void> {
+  public async loadCustomGLBFile(
+    file: File,
+    targetSlot?: CharacterSlotId,
+    targetVariant?: ModelVariant
+  ): Promise<void> {
     this.audio.unlock();
     const slot: CharacterSlotId =
       targetSlot ?? (this.phase === 'viewer' ? this.viewerTargetSlot : 'ironman');
+    const variant: ModelVariant =
+      targetVariant ?? (this.phase === 'viewer' ? this.viewerTargetVariant : 'base');
     const lower = file.name.toLowerCase();
     if (!lower.endsWith('.glb') && !lower.endsWith('.gltf')) {
       this.customModelError = 'Please select a .glb or .gltf 3D model file.';
@@ -808,20 +857,21 @@ export class AvengersRushEngine {
 
     try {
       const targetHeight = getSlotTargetHeight(slot);
-      const asset = await loadGLBFromFile(file, slot, targetHeight, !this.isSoftwareGl);
-      const prev = this.customAssets[slot];
+      const asset = await loadGLBFromFile(file, slot, targetHeight, !this.isSoftwareGl, variant);
+      const map = variant === 'alt' ? this.customAltAssets : this.customAssets;
+      const prev = map[slot];
       if (prev) {
         disposeGLBAsset(prev);
       }
-      this.customAssets[slot] = asset;
+      map[slot] = asset;
       this.viewerPlaying = true;
-      if (isHeroSlot(slot)) {
+      if (variant === 'base' && isHeroSlot(slot)) {
         this.selectedHero = slot;
         this.replaceShowcaseHero(slot);
       }
 
-      // Open studio viewer focused on the uploaded hero or villain so user can inspect & watch embedded animations
-      this.openModelViewer(slot);
+      // Open studio viewer focused on the uploaded hero/villain/special & variant
+      this.openModelViewer(slot, variant);
       this.audio.companionArrival();
     } catch (err) {
       this.customModelError =
@@ -832,20 +882,99 @@ export class AvengersRushEngine {
     }
   }
 
-  public clearCustomGLB(targetSlot?: CharacterSlotId): void {
+  public clearCustomGLB(targetSlot?: CharacterSlotId, targetVariant?: ModelVariant): void {
     const slot: CharacterSlotId = targetSlot ?? this.viewerTargetSlot;
-    const prev = this.customAssets[slot];
+    const variant: ModelVariant = targetVariant ?? this.viewerTargetVariant;
+    const map = variant === 'alt' ? this.customAltAssets : this.customAssets;
+    const prev = map[slot];
     if (prev) {
       disposeGLBAsset(prev);
-      delete this.customAssets[slot];
+      delete map[slot];
     }
     this.customModelError = null;
-    if (isHeroSlot(slot)) {
+    if (variant === 'base' && isHeroSlot(slot)) {
       this.replaceShowcaseHero(slot);
     }
     if (this.phase === 'viewer') {
-      this.mountViewerModel(slot);
+      this.mountViewerModel(slot, variant);
     }
+    this.emitSnapshot(true);
+  }
+
+  private createSpecialBossCharacter(bossId: SpecialBossId): ArticulatedCharacter {
+    const custom = this.customAssets[bossId];
+    if (custom) {
+      return buildCustomCharacterRig(custom, this.textures.contactShadow, this.textures.runeRing);
+    }
+    const fallbackStage: StageId = bossId === 'gojira' ? 'thanos' : bossId === 'hela' ? 'loki' : 'doom';
+    return buildBossModel(fallbackStage, this.textures.contactShadow, this.textures.runeRing);
+  }
+
+  public startSpecialEvent(eventId: SpecialEventId): void {
+    this.audio.unlock();
+    if (this.phase === 'viewer') {
+      this.orbitControls.enabled = false;
+      this.viewerGroup.visible = false;
+      this.clearViewerModel();
+      if (this.currentArena) this.currentArena.group.visible = true;
+      this.vfx.group.visible = true;
+      this.restoreArenaLighting();
+    }
+    this.showcaseGroup.visible = false;
+    this.selectedHero = 'thor';
+    this.resetMatchState();
+    this.specialEvent = eventId;
+    this.activeSpecialBoss = eventId === 'gojira' ? 'gojira' : 'hela';
+    this.clearCombatEntities();
+
+    // Reuse best matching arena backdrop and tint atmosphere for storm (Godzilla) or Asgard (Ragnarok)
+    this.loadArena(eventId === 'gojira' ? 'loki' : 'thanos');
+    if (eventId === 'gojira') {
+      this.scene.background = new THREE.Color(0x0b1a2b);
+      this.scene.fog = new THREE.FogExp2(0x0e2238, 0.015);
+      this.keyLight.color.setHex(0xbfe8ff);
+      this.rimLight.color.setHex(0x38bdf8);
+    } else {
+      this.scene.background = new THREE.Color(0x11241d);
+      this.scene.fog = new THREE.FogExp2(0x152c24, 0.015);
+      this.keyLight.color.setHex(0xd4ffea);
+      this.rimLight.color.setHex(0x10b981);
+    }
+
+    this.playerX = 0;
+    this.playerZ = 10.5;
+    this.playerYaw = Math.PI;
+    this.playerModel = this.createHeroCharacter('thor');
+    this.playerModel.root.position.set(this.playerX, 0, this.playerZ);
+    this.scene.add(this.playerModel.root);
+
+    this.bossX = 0;
+    this.bossZ = -8.2;
+    this.bossYaw = 0;
+    this.bossMaxHp = eventId === 'gojira' ? 760 : 540;
+    this.bossHp = this.bossMaxHp;
+    this.bossShieldActive = false;
+    this.bossShieldMaxHp = 0;
+    this.bossShieldHp = 0;
+    this.bossAttackTimer = 1.5;
+    this.bossSpecialTimer = 4.2;
+    this.bossStaggerTimer = 0;
+    this.bossTelegraphTimer = 0;
+    this.bossModel = this.createSpecialBossCharacter(this.activeSpecialBoss);
+    this.bossModel.root.position.set(this.bossX, 0, this.bossZ);
+    this.scene.add(this.bossModel.root);
+
+    this.phase = 'intro';
+    this.introTimer = 2.0;
+    this.audio.portalOpen();
+    this.vfx.spawnShockwave(0, -8.2, eventId === 'gojira' ? 0x38bdf8 : 0x10b981, 1.5, 11, 0.8);
+    this.showBanner(
+      eventId === 'gojira'
+        ? 'Special Battle: Thor vs. Godzilla!'
+        : 'Ragnarok: Defeat Hela before Surtur awakens!',
+      'coop',
+      3.8
+    );
     this.emitSnapshot(true);
   }
 
@@ -860,6 +989,14 @@ export class AvengersRushEngine {
       this.restoreArenaLighting();
     }
     this.phase = 'select';
+    this.showcaseGroup.visible = true;
+    this.clearCombatEntities();
+    this.emitSnapshot(true);
+  }
+
+  public returnToTitle(): void {
+    this.audio.unlock();
+    this.phase = 'title';
     this.showcaseGroup.visible = true;
     this.clearCombatEntities();
     this.emitSnapshot(true);
@@ -1004,6 +1141,11 @@ export class AvengersRushEngine {
     this.resonanceRemaining = 0;
     this.resonanceMeter = 0;
     this.aiSnapshot = null;
+    this.specialEvent = null;
+    this.activeSpecialBoss = null;
+    this.bossTransformed = false;
+    this.heroTransformed = false;
+    this.heroPowerupDamageMult = 1.0;
 
     const h = HEROES[this.selectedHero];
     this.playerMaxHp = h.maxHp;
@@ -1690,6 +1832,105 @@ export class AvengersRushEngine {
     this.showBanner(message, 'coop', 3.2);
   }
 
+  private triggerHeroPowerUp(): void {
+    if (this.heroTransformed || !this.playerModel) return;
+    this.heroTransformed = true;
+    this.heroPowerupDamageMult = 1.28;
+    this.playerHp = Math.min(this.playerMaxHp, this.playerHp + Math.round(this.playerMaxHp * 0.32));
+    this.playerResource = this.playerMaxResource;
+
+    const alt = this.customAltAssets[this.selectedHero];
+    if (alt) {
+      const px = this.playerX;
+      const pz = this.playerZ;
+      const yaw = this.playerYaw;
+      this.scene.remove(this.playerModel.root);
+      disposeCharacter(this.playerModel);
+      this.playerModel = buildCustomCharacterRig(
+        alt,
+        this.textures.contactShadow,
+        this.textures.runeRing
+      );
+      this.playerModel.root.position.set(px, 0, pz);
+      this.playerModel.root.rotation.y = yaw;
+      this.scene.add(this.playerModel.root);
+    }
+
+    this.vfx.spawnShockwave(this.playerX, this.playerZ, 0xfacc15, 0.9, 10.5, 0.72);
+    this.vfx.spawnBurst(this.playerX, 1.5, this.playerZ, 0xfef08a, 28, 11, 1.0, 9);
+    this.audio.companionArrival();
+    this.shakeStrength = Math.max(this.shakeStrength, 0.45);
+  }
+
+  private triggerBossAltTransformation(slot: CharacterSlotId): void {
+    if (this.bossTransformed || !this.bossModel) return;
+    this.bossTransformed = true;
+    const alt = this.customAltAssets[slot];
+    if (alt) {
+      const bx = this.bossX;
+      const bz = this.bossZ;
+      const yaw = this.bossYaw;
+      this.scene.remove(this.bossModel.root);
+      disposeCharacter(this.bossModel);
+      this.bossModel = buildCustomCharacterRig(
+        alt,
+        this.textures.contactShadow,
+        this.textures.runeRing
+      );
+      this.bossModel.root.position.set(bx, 0, bz);
+      this.bossModel.root.rotation.y = yaw;
+      this.scene.add(this.bossModel.root);
+    }
+    this.vfx.spawnShockwave(this.bossX, this.bossZ, 0xf59e0b, 1.2, 13.5, 0.85);
+    this.vfx.spawnBurst(this.bossX, 2.0, this.bossZ, 0xfde047, 36, 12, 1.15, 9);
+    this.hitStopTimer = 0.08;
+    this.shakeStrength = 0.7;
+    this.audio.resonanceTrigger();
+
+    const bossAltLabel = alt ? getSlotVariantLabel(slot, 'alt') : 'Overdrive';
+    const heroPowerLabel = this.customAltAssets[this.selectedHero]
+      ? getSlotVariantLabel(this.selectedHero, 'alt')
+      : `${HEROES[this.selectedHero].name} Power-Up`;
+    this.showBanner(`${getSlotDisplayName(slot)} awakens ${bossAltLabel} — ${heroPowerLabel} unlocked!`, 'coop', 4.0);
+    this.triggerHeroPowerUp();
+  }
+
+  private triggerSurturRagnarokPhase(): void {
+    if (!this.bossModel) return;
+    this.activeSpecialBoss = 'surtur';
+    this.bossTransformed = true;
+    this.bossMaxHp = 780;
+    this.bossHp = 780;
+    this.bossShieldActive = false;
+    this.bossAttackTimer = 1.6;
+    this.bossSpecialTimer = 3.8;
+
+    const bx = this.bossX;
+    const bz = this.bossZ;
+    this.scene.remove(this.bossModel.root);
+    disposeCharacter(this.bossModel);
+    this.bossModel = this.createSpecialBossCharacter('surtur');
+    this.bossModel.root.position.set(bx, 0, bz);
+    this.scene.add(this.bossModel.root);
+
+    // Transform sky & lighting into fiery Ragnarok apocalypse!
+    this.scene.background = new THREE.Color(0x2a0c05);
+    this.scene.fog = new THREE.FogExp2(0x3a1106, 0.014);
+    this.keyLight.color.setHex(0xffa04a);
+    this.keyLight.intensity = 3.2;
+    this.hemiLight.color.setHex(0xf97316);
+    this.hemiLight.groundColor.setHex(0x450a0a);
+    this.rimLight.color.setHex(0xef4444);
+
+    this.vfx.spawnShockwave(bx, bz, 0xf97316, 1.5, 18, 1.0);
+    this.vfx.spawnBurst(bx, 2.8, bz, 0xf97316, 48, 15, 1.35, 12);
+    this.hitStopTimer = 0.1;
+    this.shakeStrength = 0.9;
+    this.audio.portalOpen();
+    this.showBanner('RAGNAROK! Surtur destroys Asgard — King Thor awakens!', 'warn', 4.5);
+    this.triggerHeroPowerUp();
+  }
+
   private damageBoss(
     rawDamage: number,
     source: 'player' | 'companion',
@@ -1697,10 +1938,49 @@ export class AvengersRushEngine {
     isCoopAbility: boolean
   ): void {
     if (this.phase !== 'playing' || !this.bossModel) return;
+    const scaledRaw = source === 'player' ? rawDamage * this.heroPowerupDamageMult : rawDamage;
+
+    // Special mini-battles: Godzilla and Ragnarok (Hela -> Surtur)
+    if (this.activeSpecialBoss) {
+      this.bossHp = Math.max(0, this.bossHp - scaledRaw);
+      this.bossModel.hitFlashTimer = 0.14;
+      if (source === 'player') recordHit(this.telemetry, scaledRaw, isAbility);
+      this.vfx.spawnBurst(
+        this.bossX,
+        this.activeSpecialBoss === 'gojira' || this.activeSpecialBoss === 'surtur' ? 2.4 : 1.7,
+        this.bossZ,
+        this.activeSpecialBoss === 'surtur' ? 0xf97316 : 0x38bdf8,
+        isAbility ? 18 : 10,
+        8,
+        0.85,
+        10
+      );
+      if (isAbility) {
+        this.shakeStrength = Math.max(this.shakeStrength, 0.3);
+        this.audio.heavyHit();
+      } else {
+        this.audio.lightHit();
+      }
+
+      if (this.activeSpecialBoss === 'gojira' && !this.bossTransformed && this.bossHp > 0 && this.bossHp <= this.bossMaxHp * 0.5) {
+        this.bossTransformed = true;
+        this.vfx.spawnShockwave(this.bossX, this.bossZ, 0x38bdf8, 1.4, 15, 0.85);
+        this.showBanner('Godzilla overcharges Atomic Breath — King Thor awakens!', 'coop', 4.0);
+        this.triggerHeroPowerUp();
+      } else if (this.activeSpecialBoss === 'hela' && this.bossHp <= this.bossMaxHp * 0.35) {
+        this.triggerSurturRagnarokPhase();
+        return;
+      }
+
+      if (this.bossHp <= 0) {
+        this.handleBossDefeated();
+      }
+      return;
+    }
 
     // Ultron kinetic shield
     if (this.stage === 'ultron' && this.bossShieldActive) {
-      const shieldDmg = isAbility ? rawDamage * 1.15 : rawDamage * 0.45;
+      const shieldDmg = isAbility ? scaledRaw * 1.15 : scaledRaw * 0.45;
       this.bossShieldHp = Math.max(0, this.bossShieldHp - shieldDmg);
       this.audio.shieldDeflect();
       this.vfx.spawnBurst(this.bossX, 1.9, this.bossZ, 0xef4444, 10, 6, 0.7, 6);
@@ -1714,7 +1994,7 @@ export class AvengersRushEngine {
     }
 
     // Doctor Doom adaptive projectile ward
-    let effectiveRaw = rawDamage;
+    let effectiveRaw = scaledRaw;
     if (this.stage === 'doom' && this.doomAdaptation === 'projectile_ward' && source === 'player' && !isCoopAbility && !this.resonanceActive) {
       if (this.selectedHero === 'ironman') effectiveRaw *= 0.65;
     }
@@ -1757,6 +2037,10 @@ export class AvengersRushEngine {
       this.bossModel.hitFlashTimer = 0.14;
       this.audio.heavyHit();
 
+      if (!this.bossTransformed && this.bossHp > 0 && this.bossHp <= this.bossMaxHp * 0.5) {
+        this.triggerBossAltTransformation('doom');
+      }
+
       if (this.bossHp <= 0) {
         this.handleBossDefeated();
       }
@@ -1775,6 +2059,11 @@ export class AvengersRushEngine {
       this.audio.lightHit();
     }
 
+    // Mid-fight 50% HP surge transformation (alt skin + hero power-up!)
+    if (!this.bossTransformed && this.bossHp > 0 && this.bossHp <= this.bossMaxHp * 0.5) {
+      this.triggerBossAltTransformation(this.stage);
+    }
+
     if (this.bossHp <= 0) {
       this.handleBossDefeated();
     }
@@ -1785,6 +2074,12 @@ export class AvengersRushEngine {
     this.vfx.spawnBurst(this.bossX, 1.8, this.bossZ, 0xfef08a, 34, 12, 1.15, 10);
     this.hitStopTimer = 0.09;
     this.shakeStrength = 0.65;
+
+    if (this.specialEvent) {
+      this.stagesCleared = 1;
+      this.finishMatch('victory', 'none');
+      return;
+    }
 
     const idx = STAGE_ORDER.indexOf(this.stage);
     this.stagesCleared = Math.max(this.stagesCleared, idx + 1);
@@ -2322,11 +2617,34 @@ export class AvengersRushEngine {
     if (this.stage === 'loki') this.bossTeleportTimer -= dt;
 
     if (this.bossAttackTimer <= 0) {
-      this.bossAttackTimer = this.stage === 'thanos' ? 2.2 : this.stage === 'doom' ? 1.85 : 2.1;
+      this.bossAttackTimer =
+        this.activeSpecialBoss === 'gojira'
+          ? 2.0
+          : this.activeSpecialBoss === 'surtur'
+            ? 1.9
+            : this.stage === 'thanos'
+              ? 2.2
+              : this.stage === 'doom'
+                ? 1.85
+                : 2.1;
       const ndx = dx / Math.max(0.01, dist);
       const ndz = dz / Math.max(0.01, dist);
 
-      if (this.stage === 'loki') {
+      if (this.activeSpecialBoss === 'gojira') {
+        // Atomic Breath triple-beam volley!
+        [-0.14, 0, 0.14].forEach((s) => {
+          const a = Math.atan2(ndz, ndx) + s;
+          this.spawnProjectile(this.bossX, 2.5, this.bossZ, Math.cos(a) * 20, Math.sin(a) * 20, 0.65, 24, 1.8, 'enemy', 0x38bdf8, false, false);
+        });
+      } else if (this.activeSpecialBoss === 'hela') {
+        [-0.22, 0, 0.22].forEach((s) => {
+          const a = Math.atan2(ndz, ndx) + s;
+          this.spawnProjectile(this.bossX, 1.6, this.bossZ, Math.cos(a) * 18, Math.sin(a) * 18, 0.45, 20, 1.7, 'enemy', 0x10b981, false, false);
+        });
+      } else if (this.activeSpecialBoss === 'surtur') {
+        this.spawnHazard(tx, tz, 4.8, 0.9, 32, 0xf97316, 'circle', 'player');
+        this.bossTelegraphTimer = 0.65;
+      } else if (this.stage === 'loki') {
         this.spawnProjectile(this.bossX + ndx, 1.5, this.bossZ + ndz, ndx * 16, ndz * 16, 0.55, 22, 1.8, 'enemy', 0x10b981, false, false);
       } else if (this.stage === 'ultron') {
         [-0.25, 0, 0.25].forEach((s) => {
@@ -2344,9 +2662,15 @@ export class AvengersRushEngine {
     }
 
     if (this.bossSpecialTimer <= 0) {
-      this.bossSpecialTimer = this.stage === 'thanos' ? 5.2 : this.stage === 'doom' ? 4.8 : 6.4;
+      this.bossSpecialTimer = this.activeSpecialBoss === 'surtur' ? 4.2 : this.stage === 'thanos' ? 5.2 : this.stage === 'doom' ? 4.8 : 6.4;
       this.bossTelegraphTimer = 0.85;
-      if (this.stage === 'loki') {
+      if (this.activeSpecialBoss === 'gojira') {
+        this.spawnHazard(this.bossX, this.bossZ, 12.5, 1.1, 34, 0x38bdf8, 'ring', 'player');
+      } else if (this.activeSpecialBoss === 'hela') {
+        this.spawnHazard(tx, tz, 4.5, 0.9, 25, 0x10b981, 'circle', 'player');
+      } else if (this.activeSpecialBoss === 'surtur') {
+        this.spawnHazard(this.bossX, this.bossZ, 14.0, 1.15, 38, 0xf97316, 'ring', 'player');
+      } else if (this.stage === 'loki') {
         this.spawnHazard(tx, tz, 4.2, 0.9, 24, 0x10b981, 'circle', 'player');
       } else if (this.stage === 'ultron') {
         this.spawnHazard(this.bossX, this.bossZ, 8.2, 1.05, 28, 0xef4444, 'ring', 'player');
@@ -2369,7 +2693,7 @@ export class AvengersRushEngine {
       }
     }
 
-    if (this.stage === 'loki' && this.bossTeleportTimer <= 0) {
+    if (!this.activeSpecialBoss && this.stage === 'loki' && this.bossTeleportTimer <= 0) {
       this.bossTeleportTimer = 8.5;
       const a = Math.random() * Math.PI * 2;
       this.vfx.spawnBurst(this.bossX, 1.5, this.bossZ, 0x10b981, 16, 7, 0.9, 6);
@@ -2921,21 +3245,59 @@ export class AvengersRushEngine {
       playerResourceName: hero.resourceName,
       playerBlocking: this.playerBlocking,
       abilities,
-      bossName: villain.name,
-      bossTitle: villain.title,
+      bossName:
+        this.activeSpecialBoss === 'gojira'
+          ? 'Godzilla'
+          : this.activeSpecialBoss === 'hela'
+            ? 'Hela'
+            : this.activeSpecialBoss === 'surtur'
+              ? 'Surtur'
+              : villain.name,
+      bossTitle:
+        this.activeSpecialBoss === 'gojira'
+          ? 'King of the Monsters'
+          : this.activeSpecialBoss === 'hela'
+            ? 'Goddess of Death'
+            : this.activeSpecialBoss === 'surtur'
+              ? 'Doom of Asgard'
+              : villain.title,
       bossHp: Math.round(this.bossHp),
       bossMaxHp: this.bossMaxHp,
       bossShieldActive: this.bossShieldActive,
       bossShieldHp: Math.round(this.bossShieldHp),
       bossShieldMaxHp: this.bossShieldMaxHp,
-      bossAccentHex: villain.accentHex,
+      bossAccentHex:
+        this.activeSpecialBoss === 'gojira'
+          ? '#38bdf8'
+          : this.activeSpecialBoss === 'hela'
+            ? '#10b981'
+            : this.activeSpecialBoss === 'surtur'
+              ? '#f97316'
+              : villain.accentHex,
       minionsRemaining: this.minions.length,
       matchElapsed: Number(this.matchElapsed.toFixed(1)),
       matchRemaining: Number(Math.max(0, this.config.maxMatchDuration - this.matchElapsed).toFixed(1)),
       matchMaxDuration: this.config.maxMatchDuration,
-      introTitle: villain.name,
-      introSubtitle: villain.arenaName,
-      introHint: villain.mechanicHint,
+      introTitle:
+        this.activeSpecialBoss === 'gojira'
+          ? 'Thor vs. Godzilla'
+          : this.activeSpecialBoss === 'hela'
+            ? 'Ragnarok: Hela'
+            : this.activeSpecialBoss === 'surtur'
+              ? 'Ragnarok: Surtur'
+              : villain.name,
+      introSubtitle:
+        this.activeSpecialBoss === 'gojira'
+          ? 'Storm-Flooded Rift'
+          : this.activeSpecialBoss
+            ? 'Asgard in Flames'
+            : villain.arenaName,
+      introHint:
+        this.activeSpecialBoss === 'gojira'
+          ? 'Dodge Atomic Breath beams. Thor awakens King Thor at 50% HP.'
+          : this.activeSpecialBoss
+            ? 'Push Hela past 35% HP to trigger Surtur destroying Asgard.'
+            : villain.mechanicHint,
       tutorialText,
       tutorialVisible: this.stage === 'loki' && this.phase === 'playing' && tutorialText.length > 0 && this.matchElapsed < 22,
       companionActive: compActive,
@@ -2979,13 +3341,23 @@ export class AvengersRushEngine {
       aiSnapshot: this.aiSnapshot,
       combatProfile: profile,
       config: cloneConfig(this.config),
+      specialEvent: this.specialEvent,
+      activeSpecialBoss: this.activeSpecialBoss,
+      bossTransformed: this.bossTransformed,
+      heroTransformed: this.heroTransformed,
       viewerTargetSlot: this.viewerTargetSlot,
+      viewerTargetVariant: this.viewerTargetVariant,
       customModelSlots: Object.keys(this.customAssets) as CharacterSlotId[],
+      customAltSlots: Object.keys(this.customAltAssets) as CharacterSlotId[],
       customModel: (() => {
-        const asset = this.customAssets[this.viewerTargetSlot] ?? null;
+        const asset =
+          this.viewerTargetVariant === 'alt'
+            ? this.customAltAssets[this.viewerTargetSlot] ?? null
+            : this.customAssets[this.viewerTargetSlot] ?? null;
         if (!asset) return null;
         return {
           slotId: asset.slotId,
+          variant: asset.variant,
           kind: asset.kind,
           displayName: getSlotDisplayName(asset.slotId),
           fileName: asset.fileName,
@@ -3025,7 +3397,11 @@ export class AvengersRushEngine {
     Object.values(this.customAssets).forEach((asset) => {
       if (asset) disposeGLBAsset(asset);
     });
+    Object.values(this.customAltAssets).forEach((asset) => {
+      if (asset) disposeGLBAsset(asset);
+    });
     this.customAssets = {};
+    this.customAltAssets = {};
     HERO_LIST.forEach((id) => disposeCharacter(this.showcaseHeroes[id]));
     if (this.currentArena) disposeArena(this.currentArena);
     this.vfx.dispose();

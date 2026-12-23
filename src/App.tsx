@@ -7,7 +7,16 @@ import { ModelViewerOverlay } from './components/ModelViewerOverlay';
 import { TitleAndSelect } from './components/TitleAndSelect';
 import { getSlotDisplayName } from './game/customModels';
 import { AvengersRushEngine } from './game/engine';
-import { CharacterSlotId, GameConfig, GameUISnapshot, GraphicsQuality, HeroId, StageId } from './game/types';
+import {
+  CharacterSlotId,
+  GameConfig,
+  GameUISnapshot,
+  GraphicsQuality,
+  HeroId,
+  ModelVariant,
+  SpecialEventId,
+  StageId,
+} from './game/types';
 
 export default function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
@@ -42,6 +51,7 @@ export default function App() {
   const handleSelectHero = (id: HeroId) => engineRef.current?.selectHero(id);
   const handleStart = (id: HeroId) => engineRef.current?.startMatch(id);
   const handleOpenSelect = () => engineRef.current?.openHeroSelect();
+  const handleBackToTitle = () => engineRef.current?.returnToTitle();
   const handleOpenViewer = () => engineRef.current?.openModelViewer('ironman');
   const handleCloseViewer = () => engineRef.current?.closeModelViewer();
   const handleChangeHero = () => engineRef.current?.returnToSelect();
@@ -60,11 +70,15 @@ export default function App() {
     engineRef.current?.triggerTouchAction(action);
   };
 
-  const handleSelectSlot = (slotId: CharacterSlotId) =>
-    engineRef.current?.selectViewerSlot(slotId);
+  const handleSelectSlot = (slotId: CharacterSlotId, variant: ModelVariant = 'base') =>
+    engineRef.current?.selectViewerSlot(slotId, variant);
+  const handleStartSpecial = (eventId: SpecialEventId) =>
+    engineRef.current?.startSpecialEvent(eventId);
 
   const getActiveUploadSlot = (): CharacterSlotId =>
     snap?.phase === 'viewer' ? snap.viewerTargetSlot : 'ironman';
+  const getActiveUploadVariant = (): ModelVariant =>
+    snap?.phase === 'viewer' ? snap.viewerTargetVariant : 'base';
 
   const triggerUpload = () => {
     fileInputRef.current?.click();
@@ -73,7 +87,7 @@ export default function App() {
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
-      engineRef.current?.loadCustomGLBFile(file, getActiveUploadSlot());
+      engineRef.current?.loadCustomGLBFile(file, getActiveUploadSlot(), getActiveUploadVariant());
     }
     e.target.value = '';
   };
@@ -94,7 +108,7 @@ export default function App() {
     setDraggingFile(false);
     const file = e.dataTransfer.files?.[0];
     if (file) {
-      engineRef.current?.loadCustomGLBFile(file, getActiveUploadSlot());
+      engineRef.current?.loadCustomGLBFile(file, getActiveUploadSlot(), getActiveUploadVariant());
     }
   };
 
@@ -142,6 +156,7 @@ export default function App() {
           graphicsQuality={snap.graphicsQuality}
           customModelSlots={snap.customModelSlots}
           onOpenSelect={handleOpenSelect}
+          onBackToTitle={handleBackToTitle}
           onOpenViewer={handleOpenViewer}
           onTriggerUpload={triggerUpload}
           onSelectHero={handleSelectHero}
@@ -159,6 +174,7 @@ export default function App() {
           onSelectSlot={handleSelectSlot}
           onPlayHero={handleStart}
           onFightVillain={handleJumpStage}
+          onStartSpecial={handleStartSpecial}
           onSelectClip={(idx) => engineRef.current?.setViewerClip(idx)}
           onTogglePlaying={() =>
             engineRef.current?.setViewerPlaying(!(snap.customModel?.animationPlaying ?? true))
@@ -167,7 +183,9 @@ export default function App() {
             engineRef.current?.setViewerAutoRotate(!snap.viewerAutoRotate)
           }
           onResetView={() => engineRef.current?.resetViewerCamera()}
-          onClearModel={() => engineRef.current?.clearCustomGLB(snap.viewerTargetSlot)}
+          onClearModel={() =>
+            engineRef.current?.clearCustomGLB(snap.viewerTargetSlot, snap.viewerTargetVariant)
+          }
         />
       )}
 

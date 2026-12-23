@@ -9,6 +9,7 @@ interface TitleAndSelectProps {
   graphicsQuality: GraphicsQuality;
   customModelSlots: string[];
   onOpenSelect: () => void;
+  onBackToTitle: () => void;
   onOpenViewer: () => void;
   onTriggerUpload: () => void;
   onSelectHero: (id: HeroId) => void;
@@ -24,6 +25,7 @@ export function TitleAndSelect({
   graphicsQuality,
   customModelSlots,
   onOpenSelect,
+  onBackToTitle,
   onOpenViewer,
   onTriggerUpload,
   onSelectHero,
@@ -173,13 +175,22 @@ export function TitleAndSelect({
                     </div>
                     <p className="text-xs text-slate-300 mt-0.5">{hero.summary}</p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => onStart(selectedHero)}
-                    className="font-display shrink-0 rounded-md bg-amber-500 px-6 py-2.5 text-sm font-bold tracking-wide text-slate-950 transition-colors hover:bg-amber-400 whitespace-nowrap"
-                  >
-                    Start Match
-                  </button>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={onBackToTitle}
+                      className="rounded-md border border-slate-600/80 bg-slate-900/85 px-4 py-2.5 text-sm font-medium text-slate-200 transition-colors hover:border-slate-400 hover:text-white whitespace-nowrap"
+                    >
+                      Back
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onStart(selectedHero)}
+                      className="font-display rounded-md bg-amber-500 px-6 py-2.5 text-sm font-bold tracking-wide text-slate-950 transition-colors hover:bg-amber-400 whitespace-nowrap"
+                    >
+                      Start Match
+                    </button>
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 pt-1 text-[11px] text-slate-300">

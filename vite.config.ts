@@ -47,21 +47,41 @@ export default defineConfig(() => {
             'ultron',
             'thanos',
             'doom',
+            'gojira',
+            'hela',
+            'surtur',
           ]);
           const modelsDir = path.resolve(__dirname, 'public/models');
-          const entries: Array<{slotId: string; url: string; fileName: string}> = [];
-          const seenSlots = new Set<string>();
-          if (fs.existsSync(modelsDir)) {
-            const files = fs.readdirSync(modelsDir).sort();
+          const subdirs = ['heroes', 'villains', 'special', ''];
+          const entries: Array<{
+            slotId: string;
+            variant: 'base' | 'alt';
+            url: string;
+            fileName: string;
+          }> = [];
+          const seenKeys = new Set<string>();
+
+          for (const sub of subdirs) {
+            const dir = sub ? path.join(modelsDir, sub) : modelsDir;
+            if (!fs.existsSync(dir)) continue;
+            const files = fs.readdirSync(dir).sort();
             for (const file of files) {
+              const fullPath = path.join(dir, file);
+              if (!fs.statSync(fullPath).isFile()) continue;
               const match = /^([a-z0-9_-]+)\.(glb|gltf)$/i.exec(file);
               if (!match) continue;
-              const slotId = match[1].toLowerCase();
-              if (!validSlots.has(slotId) || seenSlots.has(slotId)) continue;
-              seenSlots.add(slotId);
+              const rawName = match[1].toLowerCase();
+              const isAlt = rawName.endsWith('_alt');
+              const slotId = isAlt ? rawName.slice(0, -4) : rawName;
+              const variant: 'base' | 'alt' = isAlt ? 'alt' : 'base';
+              const key = `${slotId}:${variant}`;
+              if (!validSlots.has(slotId) || seenKeys.has(key)) continue;
+              seenKeys.add(key);
+              const urlPrefix = sub ? `/models/${sub}` : '/models';
               entries.push({
                 slotId,
-                url: `/models/${file}`,
+                variant,
+                url: `${urlPrefix}/${file}`,
                 fileName: file,
               });
             }

@@ -2,9 +2,15 @@ export type HeroId = 'ironman' | 'captain' | 'thor';
 
 export type StageId = 'loki' | 'ultron' | 'thanos' | 'doom';
 
-export type CharacterSlotId = HeroId | StageId;
+export type SpecialBossId = 'gojira' | 'hela' | 'surtur';
 
-export type CharacterCategory = 'heroes' | 'villains';
+export type SpecialEventId = 'gojira' | 'ragnarok';
+
+export type ModelVariant = 'base' | 'alt';
+
+export type CharacterSlotId = HeroId | StageId | SpecialBossId;
+
+export type CharacterCategory = 'heroes' | 'villains' | 'special';
 
 export type GamePhase =
   | 'title'
@@ -284,9 +290,16 @@ export interface GameUISnapshot {
   aiSnapshot: AIDecisionSnapshot | null;
   combatProfile: PlayerCombatProfile;
   config: GameConfig;
+  // Special mini-battle & mid-fight skin transformation state
+  specialEvent: SpecialEventId | null;
+  activeSpecialBoss: SpecialBossId | null;
+  bossTransformed: boolean;
+  heroTransformed: boolean;
   // Custom .glb 3D model viewer & override state
   viewerTargetSlot: CharacterSlotId;
+  viewerTargetVariant: ModelVariant;
   customModelSlots: CharacterSlotId[];
+  customAltSlots: CharacterSlotId[];
   customModel: CustomModelInfo | null;
   customModelLoading: boolean;
   customModelError: string | null;
@@ -296,7 +309,8 @@ export interface GameUISnapshot {
 
 export interface CustomModelInfo {
   slotId: CharacterSlotId;
-  kind: 'hero' | 'villain';
+  variant: ModelVariant;
+  kind: 'hero' | 'villain' | 'special';
   displayName: string;
   fileName: string;
   animations: string[];

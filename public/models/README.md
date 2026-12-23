@@ -1,16 +1,22 @@
 # Permanent 3D Models (`public/models/`)
 
-Place your `.glb` (or `.gltf`) character models inside this folder using these exact filenames:
+Models are organized into three subfolders and automatically detected by Vite on startup/build (no code changes needed when adding a future `_alt.glb` skin).
 
-## Heroes
-- `ironman.glb`
-- `captain.glb`
-- `thor.glb`
+## `heroes/`
+- `ironman.glb` (optional: `ironman_alt.glb`)
+- `captain.glb` (optional: `captain_alt.glb`)
+- `thor.glb` — Base / Unworthy Thor
+- `thor_alt.glb` — King Thor (mid-fight power-up transformation)
 
-## Villains
-- `loki.glb`
-- `ultron.glb`
-- `thanos.glb`
-- `doom.glb`
+## `villains/`
+- `loki.glb` — Base Loki
+- `loki_alt.glb` — Magic Supremacy Loki (50% HP surge transformation)
+- `ultron.glb` — Base Ultron
+- `ultron_alt.glb` — Upgraded Ultron Pack (50% HP surge transformation)
+- `thanos.glb` — Base Thanos (drop `thanos_alt.glb` here anytime for a second Thanos skin!)
+- `doom.glb` — Doctor Doom (optional: `doom_alt.glb`)
 
-Once committed/pushed to GitHub and rebuilt, the app automatically detects and loads every model present in this folder on startup (no code changes needed). Any missing slot falls back to the built-in procedural 3D character.
+## `special/`
+- `gojira.glb` — Godzilla (Thor vs. Godzilla special mini-battle)
+- `hela.glb` — Hela (Ragnarok Phase 1)
+- `surtur.glb` — Surtur (Ragnarok Phase 2 — destroys Asgard!)

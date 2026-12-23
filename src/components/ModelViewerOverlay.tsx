@@ -10,19 +10,32 @@ import {
 } from 'lucide-react';
 import {
   HERO_SLOTS,
+  SPECIAL_SLOTS,
   VILLAIN_SLOTS,
+  getSlotCategory,
   getSlotDisplayName,
+  getSlotVariantLabel,
   isHeroSlot,
+  isSpecialSlot,
 } from '../game/customModels';
-import { CharacterCategory, CharacterSlotId, GameUISnapshot, HeroId, StageId } from '../game/types';
+import {
+  CharacterCategory,
+  CharacterSlotId,
+  GameUISnapshot,
+  HeroId,
+  ModelVariant,
+  SpecialEventId,
+  StageId,
+} from '../game/types';
 
 interface ModelViewerOverlayProps {
   snap: GameUISnapshot;
   onTriggerUpload: () => void;
   onClose: () => void;
-  onSelectSlot: (slotId: CharacterSlotId) => void;
+  onSelectSlot: (slotId: CharacterSlotId, variant?: ModelVariant) => void;
   onPlayHero: (heroId: HeroId) => void;
   onFightVillain: (stageId: StageId) => void;
+  onStartSpecial: (eventId: SpecialEventId) => void;
   onSelectClip: (index: number) => void;
   onTogglePlaying: () => void;
   onToggleAutoRotate: () => void;
@@ -37,6 +50,7 @@ export function ModelViewerOverlay({
   onSelectSlot,
   onPlayHero,
   onFightVillain,
+  onStartSpecial,
   onSelectClip,
   onTogglePlaying,
   onToggleAutoRotate,
@@ -46,14 +60,42 @@ export function ModelViewerOverlay({
   const [collapsed, setCollapsed] = useState(false);
   const info = snap.customModel;
   const activeSlot = snap.viewerTargetSlot;
-  const activeCategory: CharacterCategory = isHeroSlot(activeSlot) ? 'heroes' : 'villains';
+  const activeVariant = snap.viewerTargetVariant;
+  const activeCategory: CharacterCategory = getSlotCategory(activeSlot);
   const activeName = getSlotDisplayName(activeSlot);
+  const activeVariantLabel = getSlotVariantLabel(activeSlot, activeVariant);
+
   const visibleSlots: CharacterSlotId[] =
-    activeCategory === 'villains' ? VILLAIN_SLOTS : HERO_SLOTS;
+    activeCategory === 'villains'
+      ? VILLAIN_SLOTS
+      : activeCategory === 'special'
+        ? SPECIAL_SLOTS
+        : HERO_SLOTS;
+
+  const showVariantToggle =
+    !isSpecialSlot(activeSlot) &&
+    (activeSlot === 'thor' ||
+      activeSlot === 'loki' ||
+      activeSlot === 'ultron' ||
+      activeSlot === 'thanos' ||
+      snap.customAltSlots.includes(activeSlot));
+
+  const folderHint =
+    activeCategory === 'heroes'
+      ? 'heroes'
+      : activeCategory === 'special'
+        ? 'special'
+        : 'villains';
+  const expectedFile =
+    activeVariant === 'alt'
+      ? `public/models/${folderHint}/${activeSlot}_alt.glb`
+      : `public/models/${folderHint}/${activeSlot}.glb`;
 
   const handleSwitchCategory = (next: CharacterCategory) => {
     if (next === activeCategory) return;
-    onSelectSlot(next === 'villains' ? 'loki' : 'ironman');
+    if (next === 'villains') onSelectSlot('loki', 'base');
+    else if (next === 'special') onSelectSlot('gojira', 'base');
+    else onSelectSlot('ironman', 'base');
   };
 
   return (
@@ -68,7 +110,9 @@ export function ModelViewerOverlay({
             ·
           </span>
           <span className="text-xs text-slate-300 whitespace-nowrap">
-            {info ? `${activeName} (${info.fileName})` : `${activeName} (default)`}
+            {activeName}
+            {showVariantToggle ? ` · ${activeVariantLabel}` : ''}
+            {info ? ` (${info.fileName})` : ' (default)'}
           </span>
         </div>
 
@@ -93,7 +137,7 @@ export function ModelViewerOverlay({
 
       {/* Loading or error notice */}
       {(snap.customModelLoading || snap.customModelError) && (
-        <div className="pointer-events-auto mx-auto rounded-md border border-slate-600 bg-[rgba(10,14,22,0.92)] px-4 py-2 text-xs">
+        <div className="pointer-events-auto mx-auto rounded-md border border-slate-600 bg-[rgba(10,14,22,0.92)] px-4 py-2 text-xs max-w-xl text-center">
           {snap.customModelLoading ? (
             <span className="text-amber-300">Loading .glb model for {activeName}…</span>
           ) : (
@@ -115,7 +159,7 @@ export function ModelViewerOverlay({
 
         {!collapsed && (
           <div className="w-full rounded-lg border border-slate-700/80 bg-[rgba(10,14,22,0.9)] px-4 py-3 shadow-2xl space-y-3">
-            {/* Character aesthetic roster: Heroes & Villains sessions */}
+            {/* Character aesthetic roster: Villains | Heroes | Special */}
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2.5">
               <div className="flex items-center rounded border border-slate-700 bg-slate-900/90 p-0.5">
                 <button
@@ -140,21 +184,35 @@ export function ModelViewerOverlay({
                 >
                   Heroes
                 </button>
+                <button
+                  type="button"
+                  onClick={() => handleSwitchCategory('special')}
+                  className={`rounded px-3 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
+                    activeCategory === 'special'
+                      ? 'bg-sky-400 text-slate-950'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  Special
+                </button>
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5">
                 {visibleSlots.map((slotId) => {
                   const selected = slotId === activeSlot;
                   const hasCustom = snap.customModelSlots.includes(slotId);
+                  const hasAlt = snap.customAltSlots.includes(slotId);
                   const activeBorder =
                     activeCategory === 'villains'
                       ? 'border-emerald-400 bg-emerald-500/15 text-white'
-                      : 'border-amber-400 bg-amber-500/15 text-white';
+                      : activeCategory === 'special'
+                        ? 'border-sky-400 bg-sky-500/15 text-white'
+                        : 'border-amber-400 bg-amber-500/15 text-white';
                   return (
                     <button
                       key={slotId}
                       type="button"
-                      onClick={() => onSelectSlot(slotId)}
+                      onClick={() => onSelectSlot(slotId, 'base')}
                       className={`flex items-center gap-1.5 rounded border px-3 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
                         selected
                           ? activeBorder
@@ -163,7 +221,9 @@ export function ModelViewerOverlay({
                     >
                       <span>{getSlotDisplayName(slotId)}</span>
                       {hasCustom && (
-                        <span className="font-mono-num text-[10px] text-amber-300">GLB</span>
+                        <span className="font-mono-num text-[10px] text-amber-300">
+                          {hasAlt ? '2×' : 'GLB'}
+                        </span>
                       )}
                     </button>
                   );
@@ -171,12 +231,46 @@ export function ModelViewerOverlay({
               </div>
             </div>
 
+            {/* Alternate power-up skin switcher (mid-fight 50% HP surge skins) */}
+            {showVariantToggle && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 pb-2">
+                <span className="text-[11px] text-slate-400">
+                  Skin variant (auto-transforms mid-fight at 50% HP)
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => onSelectSlot(activeSlot, 'base')}
+                    className={`rounded border px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                      activeVariant === 'base'
+                        ? 'border-slate-300 bg-slate-700 text-white'
+                        : 'border-slate-700 bg-slate-900/70 text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {getSlotVariantLabel(activeSlot, 'base')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onSelectSlot(activeSlot, 'alt')}
+                    className={`rounded border px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                      activeVariant === 'alt'
+                        ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                        : 'border-slate-700 bg-slate-900/70 text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {getSlotVariantLabel(activeSlot, 'alt')}
+                    {snap.customAltSlots.includes(activeSlot) ? '' : ' (add)'}
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div className="flex flex-wrap items-center justify-between gap-3">
               {/* Metadata & drop hint */}
               <div className="min-w-0">
                 <div className="flex items-center gap-2 text-xs text-slate-200 font-medium">
-                  <span className="truncate max-w-[220px]">
-                    {info ? info.fileName : `Drag & drop a .glb file for ${activeName}`}
+                  <span className="truncate max-w-[230px]">
+                    {info ? info.fileName : `Drop a .glb for ${activeName} (${activeVariantLabel})`}
                   </span>
                   {info && (
                     <>
@@ -198,8 +292,8 @@ export function ModelViewerOverlay({
                 <div className="text-[11px] text-slate-400 mt-0.5">
                   Drag to orbit · Scroll to zoom · Right-drag to pan
                   {info
-                    ? ` · Active for ${activeName} in game`
-                    : ` · Save to public/models/${activeSlot}.glb to make permanent`}
+                    ? ` · Active for ${activeName}`
+                    : ` · Save to ${expectedFile} to make permanent`}
                 </div>
               </div>
 
@@ -274,6 +368,22 @@ export function ModelViewerOverlay({
                     className="font-display rounded bg-amber-500 px-4 py-1.5 text-xs font-bold tracking-wide text-slate-950 hover:bg-amber-400 whitespace-nowrap"
                   >
                     Play as {activeName}
+                  </button>
+                ) : activeSlot === 'gojira' ? (
+                  <button
+                    type="button"
+                    onClick={() => onStartSpecial('gojira')}
+                    className="font-display rounded bg-sky-400 px-4 py-1.5 text-xs font-bold tracking-wide text-slate-950 hover:bg-sky-300 whitespace-nowrap"
+                  >
+                    Thor vs. Godzilla
+                  </button>
+                ) : isSpecialSlot(activeSlot) ? (
+                  <button
+                    type="button"
+                    onClick={() => onStartSpecial('ragnarok')}
+                    className="font-display rounded bg-orange-500 px-4 py-1.5 text-xs font-bold tracking-wide text-slate-950 hover:bg-orange-400 whitespace-nowrap"
+                  >
+                    Play Ragnarok
                   </button>
                 ) : (
                   <button
