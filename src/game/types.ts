@@ -16,6 +16,7 @@ export type GamePhase =
   | 'title'
   | 'select'
   | 'viewer'
+  | 'practice'
   | 'playing'
   | 'intro'
   | 'fracture'
@@ -295,6 +296,14 @@ export interface GameUISnapshot {
   activeSpecialBoss: SpecialBossId | null;
   bossTransformed: boolean;
   heroTransformed: boolean;
+  // Practice combo lab state
+  practiceTargetSlot: StageId | SpecialBossId;
+  practiceAutoSpar: boolean;
+  practiceHeroVariant: ModelVariant;
+  comboCount: number;
+  comboStep: number;
+  comboDamage: number;
+  comboHistory: string[];
   // Custom .glb 3D model viewer & override state
   viewerTargetSlot: CharacterSlotId;
   viewerTargetVariant: ModelVariant;

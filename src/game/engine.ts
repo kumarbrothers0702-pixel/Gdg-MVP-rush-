@@ -46,6 +46,7 @@ import {
   buildMinionModel,
   disposeCharacter,
 } from './models';
+import { updateProceduralCharacterPose } from './proceduralRig';
 import { ArenaTextureSet, createProceduralTextures, disposeTextures } from './textures';
 import {
   AIDecisionSnapshot,
@@ -226,11 +227,26 @@ export class AvengersRushEngine {
   private playerBlocking = false;
   private playerBlockHeld = false;
   private playerAnimTimer = 0;
+  private playerAnimDuration = 0.24;
+  private playerComboStep = 0;
+  private playerComboResetTimer = 0;
+  private playerActionKind: 'none' | 'primary' | 'secondary' | 'special' | 'dodge' | 'block' | 'telegraph' = 'none';
   private playerWalkCycle = 0;
   private cooldowns = { primary: 0, secondary: 0, dodge: 0, special: 0, coop: 0 };
   private hasMovedTutorial = false;
   private hasAttackedTutorial = false;
   private hasDodgedTutorial = false;
+
+  // Practice combo lab state
+  private practiceTargetSlot: StageId | SpecialBossId = 'loki';
+  private practiceAutoSpar = false;
+  private practiceHeroVariant: ModelVariant = 'base';
+  private comboCount = 0;
+  private comboDamage = 0;
+  private comboResetTimer = 0;
+  private comboHistory: string[] = [];
+  private practiceQueuedComboSteps = 0;
+  private practiceQueueTimer = 0;
 
   private bossModel: ArticulatedCharacter | null = null;
   private bossX = 0;
@@ -509,13 +525,13 @@ export class AvengersRushEngine {
       if (this.phase === 'playing') this.setPaused(true);
       else if (this.phase === 'paused') this.setPaused(false);
     }
-    if (this.phase === 'playing') {
+    if (this.phase === 'playing' || this.phase === 'practice') {
       if (e.code === 'Space') {
         e.preventDefault();
         this.tryPlayerDodge();
       } else if (e.code === 'KeyQ') {
         this.tryPlayerSpecial();
-      } else if (e.code === 'KeyE') {
+      } else if (e.code === 'KeyE' && this.phase === 'playing') {
         this.tryPlayerCoop();
       }
     }
@@ -537,7 +553,7 @@ export class AvengersRushEngine {
   private handlePointerDown = (e: PointerEvent): void => {
     this.audio.unlock();
     this.handlePointerMove(e);
-    if (this.phase !== 'playing') return;
+    if (this.phase !== 'playing' && this.phase !== 'practice') return;
     if (e.button === 0) {
       this.mouseDownLeft = true;
       this.tryPlayerPrimary();
@@ -557,7 +573,7 @@ export class AvengersRushEngine {
       this.mouseDownLeft = false;
     } else if (e.button === 2) {
       this.mouseDownRight = false;
-      if (this.phase === 'playing' && this.selectedHero === 'captain') {
+      if ((this.phase === 'playing' || this.phase === 'practice') && this.selectedHero === 'captain') {
         const held = this.simTime - this.rightClickTime;
         this.playerBlockHeld = false;
         this.playerBlocking = false;
@@ -996,10 +1012,185 @@ export class AvengersRushEngine {
 
   public returnToTitle(): void {
     this.audio.unlock();
+    this.clearCombatEntities();
     this.phase = 'title';
     this.showcaseGroup.visible = true;
-    this.clearCombatEntities();
+    this.loadArena('loki');
     this.emitSnapshot(true);
+  }
+
+  // --- Practice Combo Lab API ---
+  private buildPracticeHero(heroId: HeroId, variant: ModelVariant): ArticulatedCharacter {
+    const asset =
+      variant === 'alt'
+        ? this.customAltAssets[heroId] ?? this.customAssets[heroId]
+        : this.customAssets[heroId];
+    if (asset) {
+      return buildCustomCharacterRig(asset, this.textures.contactShadow, this.textures.runeRing);
+    }
+    return buildHeroModel(heroId, this.textures.contactShadow, this.textures.runeRing);
+  }
+
+  private buildPracticeTarget(targetSlot: StageId | SpecialBossId): ArticulatedCharacter {
+    if (isSpecialSlot(targetSlot)) {
+      return this.createSpecialBossCharacter(targetSlot);
+    }
+    return this.createBossCharacter(targetSlot);
+  }
+
+  public openPractice(heroId?: HeroId, targetSlot?: StageId | SpecialBossId): void {
+    this.audio.unlock();
+    if (this.phase === 'viewer') {
+      this.orbitControls.enabled = false;
+      this.viewerGroup.visible = false;
+      this.clearViewerModel();
+      if (this.currentArena) this.currentArena.group.visible = true;
+      this.vfx.group.visible = true;
+      this.restoreArenaLighting();
+    }
+    this.showcaseGroup.visible = false;
+    if (heroId) this.selectedHero = heroId;
+    if (targetSlot) this.practiceTargetSlot = targetSlot;
+    this.resetMatchState();
+    this.resetPracticeCombo();
+    this.clearCombatEntities();
+
+    const arenaStage: StageId = isSpecialSlot(this.practiceTargetSlot)
+      ? this.practiceTargetSlot === 'surtur'
+        ? 'doom'
+        : this.practiceTargetSlot === 'hela'
+          ? 'thanos'
+          : 'loki'
+      : this.practiceTargetSlot;
+    this.loadArena(arenaStage);
+    this.stage = arenaStage;
+    this.activeSpecialBoss = isSpecialSlot(this.practiceTargetSlot) ? this.practiceTargetSlot : null;
+
+    this.playerX = 0;
+    this.playerZ = 5.2;
+    this.playerYaw = Math.PI;
+    this.playerModel = this.buildPracticeHero(this.selectedHero, this.practiceHeroVariant);
+    this.playerModel.root.position.set(this.playerX, 0, this.playerZ);
+    this.scene.add(this.playerModel.root);
+
+    this.bossX = 0;
+    this.bossZ = -2.8;
+    this.bossYaw = 0;
+    this.bossMaxHp = 1000;
+    this.bossHp = 1000;
+    this.bossShieldActive = false;
+    this.bossAttackTimer = 2.0;
+    this.bossSpecialTimer = 5.0;
+    this.bossStaggerTimer = 0;
+    this.bossTelegraphTimer = 0;
+    this.bossModel = this.buildPracticeTarget(this.practiceTargetSlot);
+    this.bossModel.root.position.set(this.bossX, 0, this.bossZ);
+    this.scene.add(this.bossModel.root);
+
+    this.phase = 'practice';
+    this.audio.portalOpen();
+    this.showBanner(`Practice Arena — Test combos with ${HEROES[this.selectedHero].name}!`, 'coop', 2.8);
+    this.emitSnapshot(true);
+  }
+
+  public setPracticeHero(heroId: HeroId, variant: ModelVariant = this.practiceHeroVariant): void {
+    this.audio.unlock();
+    this.selectedHero = heroId;
+    this.practiceHeroVariant = variant;
+    const h = HEROES[heroId];
+    this.playerMaxHp = h.maxHp;
+    this.playerHp = h.maxHp;
+    this.playerMaxResource = h.maxResource;
+    this.playerResource = h.maxResource;
+    if (this.phase === 'practice' && this.playerModel) {
+      const px = this.playerX;
+      const pz = this.playerZ;
+      const yaw = this.playerYaw;
+      this.scene.remove(this.playerModel.root);
+      disposeCharacter(this.playerModel);
+      this.playerModel = this.buildPracticeHero(heroId, variant);
+      this.playerModel.root.position.set(px, 0, pz);
+      this.playerModel.root.rotation.y = yaw;
+      this.scene.add(this.playerModel.root);
+      this.vfx.spawnShockwave(px, pz, variant === 'alt' ? 0xfacc15 : 0x38bdf8, 0.7, 6.2, 0.55);
+      this.audio.companionArrival();
+    }
+    this.emitSnapshot(true);
+  }
+
+  public setPracticeTarget(targetSlot: StageId | SpecialBossId): void {
+    this.audio.unlock();
+    this.practiceTargetSlot = targetSlot;
+    if (this.phase === 'practice' && this.bossModel) {
+      const bx = this.bossX;
+      const bz = this.bossZ;
+      this.scene.remove(this.bossModel.root);
+      disposeCharacter(this.bossModel);
+      this.activeSpecialBoss = isSpecialSlot(targetSlot) ? targetSlot : null;
+      if (!isSpecialSlot(targetSlot)) this.stage = targetSlot;
+      this.bossModel = this.buildPracticeTarget(targetSlot);
+      this.bossModel.root.position.set(bx, 0, bz);
+      this.bossHp = this.bossMaxHp;
+      this.scene.add(this.bossModel.root);
+      this.vfx.spawnShockwave(bx, bz, 0xf59e0b, 0.9, 8.2, 0.6);
+      this.audio.portalOpen();
+    }
+    this.emitSnapshot(true);
+  }
+
+  public setPracticeAutoSpar(enabled: boolean): void {
+    this.practiceAutoSpar = enabled;
+    this.bossAttackTimer = 1.4;
+    this.bossSpecialTimer = 4.2;
+    this.emitSnapshot(true);
+  }
+
+  public runPracticeCombo(): void {
+    this.audio.unlock();
+    if (this.phase !== 'practice') return;
+    // Aim squarely at dummy & step forward into striking range for clean 3-hit combo showcase
+    this.aimPoint.set(this.bossX, 0, this.bossZ);
+    const dx = this.bossX - this.playerX;
+    const dz = this.bossZ - this.playerZ;
+    const dist = Math.hypot(dx, dz);
+    if (dist > 4.2) {
+      const ndx = dx / dist;
+      const ndz = dz / dist;
+      this.playerX = this.bossX - ndx * 3.1;
+      this.playerZ = this.bossZ - ndz * 3.1;
+    }
+    this.playerResource = this.playerMaxResource;
+    this.cooldowns.primary = 0;
+    this.playerComboStep = 0;
+    this.practiceQueuedComboSteps = 3;
+    this.practiceQueueTimer = 0.01;
+    this.emitSnapshot(true);
+  }
+
+  public triggerPracticeSpecial(): void {
+    this.audio.unlock();
+    if (this.phase !== 'practice') return;
+    this.aimPoint.set(this.bossX, 0, this.bossZ);
+    this.playerResource = this.playerMaxResource;
+    this.cooldowns.special = 0;
+    this.tryPlayerSpecial();
+    this.emitSnapshot(true);
+  }
+
+  public resetPracticeCombo(): void {
+    this.comboCount = 0;
+    this.comboDamage = 0;
+    this.comboResetTimer = 0;
+    this.comboHistory = [];
+    this.playerComboStep = 0;
+    this.practiceQueuedComboSteps = 0;
+    this.bossHp = this.bossMaxHp;
+    this.emitSnapshot(true);
+  }
+
+  private pushComboMove(label: string): void {
+    this.comboHistory = [...this.comboHistory.slice(-4), label];
+    this.comboResetTimer = 2.8;
   }
 
   public selectHero(heroId: HeroId): void {
@@ -1413,15 +1604,25 @@ export class AvengersRushEngine {
     const spec = hero.abilities.primary;
     if (this.cooldowns.primary > 0 || this.playerResource < spec.resourceCost) return;
 
+    // Advance 3-hit combo chain: 1 (Jab) -> 2 (Cross/Sweep) -> 3 (Heavy Slam Finisher!)
+    this.playerComboStep = (this.playerComboStep % 3) + 1;
+    this.playerComboResetTimer = 1.65;
+    this.playerActionKind = 'primary';
+    this.playerAnimDuration = this.playerComboStep === 3 ? 0.42 : 0.28;
+    this.playerAnimTimer = this.playerAnimDuration;
+    this.pushComboMove(
+      this.playerComboStep === 1 ? 'Jab' : this.playerComboStep === 2 ? 'Cross' : 'Finisher'
+    );
+
     this.hasAttackedTutorial = true;
     this.cooldowns.primary = spec.cooldown * this.config.cooldownMult;
     this.playerResource = Math.max(0, this.playerResource - spec.resourceCost);
-    this.playerAnimTimer = 0.24;
     recordAttack(this.telemetry, spec.category, false);
 
     const { dx, dz } = this.getAimDir();
     this.playerYaw = Math.atan2(dx, dz);
-    const dmg = Math.round(spec.damage * this.config.heroDamageMult);
+    const finisherBonus = this.playerComboStep === 3 ? 1.38 : 1.0;
+    const dmg = Math.round(spec.damage * this.config.heroDamageMult * finisherBonus);
 
     if (this.selectedHero === 'ironman') {
       this.audio.repulsor();
@@ -1458,7 +1659,10 @@ export class AvengersRushEngine {
     this.hasAttackedTutorial = true;
     this.cooldowns.secondary = spec.cooldown * this.config.cooldownMult;
     this.playerResource = Math.max(0, this.playerResource - spec.resourceCost);
-    this.playerAnimTimer = 0.34;
+    this.playerActionKind = 'secondary';
+    this.playerAnimDuration = 0.36;
+    this.playerAnimTimer = 0.36;
+    this.pushComboMove('Secondary');
     recordAttack(this.telemetry, spec.category, true);
 
     const { dx, dz } = this.getAimDir();
@@ -1571,7 +1775,10 @@ export class AvengersRushEngine {
     this.hasAttackedTutorial = true;
     this.cooldowns.special = spec.cooldown * this.config.cooldownMult;
     this.playerResource = Math.max(0, this.playerResource - spec.resourceCost);
-    this.playerAnimTimer = 0.45;
+    this.playerActionKind = 'special';
+    this.playerAnimDuration = 0.56;
+    this.playerAnimTimer = 0.56;
+    this.pushComboMove('Special');
     recordAttack(this.telemetry, 'special', true);
 
     const { dx, dz } = this.getAimDir();
@@ -1937,8 +2144,36 @@ export class AvengersRushEngine {
     isAbility: boolean,
     isCoopAbility: boolean
   ): void {
-    if (this.phase !== 'playing' || !this.bossModel) return;
+    if ((this.phase !== 'playing' && this.phase !== 'practice') || !this.bossModel) return;
     const scaledRaw = source === 'player' ? rawDamage * this.heroPowerupDamageMult : rawDamage;
+
+    // Practice Arena: endless regenerating sparring target + live combo tracking!
+    if (this.phase === 'practice') {
+      const dmgInt = Math.max(1, Math.round(scaledRaw));
+      this.bossHp = Math.max(120, this.bossHp - dmgInt);
+      this.comboCount += 1;
+      this.comboDamage += dmgInt;
+      this.comboResetTimer = 2.8;
+      this.bossModel.hitFlashTimer = 0.14;
+      this.vfx.spawnBurst(
+        this.bossX,
+        this.activeSpecialBoss === 'gojira' || this.activeSpecialBoss === 'surtur' ? 2.4 : 1.7,
+        this.bossZ,
+        isAbility ? 0xfacc15 : 0x38bdf8,
+        isAbility ? 18 : 10,
+        8,
+        0.8,
+        10
+      );
+      if (isAbility) {
+        this.shakeStrength = Math.max(this.shakeStrength, 0.28);
+        this.audio.heavyHit();
+      } else {
+        this.audio.lightHit();
+      }
+      this.emitSnapshot(true);
+      return;
+    }
 
     // Special mini-battles: Godzilla and Ragnarok (Hela -> Surtur)
     if (this.activeSpecialBoss) {
@@ -2321,6 +2556,10 @@ export class AvengersRushEngine {
         this.showBanner('AI Ally Arrived! Break green pylons & press E for Dual Resonance.', 'coop', 4.0);
         this.emitSnapshot(true);
       }
+    } else if (this.phase === 'practice') {
+      this.stepPractice(dt);
+      this.updateCombatCamera(dt);
+      this.vfx.update(dt);
     } else if (this.phase === 'playing') {
       if (this.hitStopTimer > 0) {
         this.hitStopTimer -= dt;
@@ -2447,6 +2686,53 @@ export class AvengersRushEngine {
     this.camera.lookAt(midX, 1.0, midZ - 0.8);
   }
 
+  private stepPractice(dt: number): void {
+    if (this.bannerTimer > 0) this.bannerTimer -= dt;
+
+    // Auto-regenerate both player & sparring partner HP so combo practice never stops
+    this.playerHp = Math.min(this.playerMaxHp, this.playerHp + 22 * dt);
+    this.bossHp = Math.min(this.bossMaxHp, this.bossHp + 65 * dt);
+
+    if (this.comboResetTimer > 0) {
+      this.comboResetTimer -= dt;
+      if (this.comboResetTimer <= 0) {
+        this.comboCount = 0;
+        this.comboDamage = 0;
+        this.comboHistory = [];
+      }
+    }
+
+    // Play queued 3-hit demo combo smoothly for one-click animation preview
+    if (this.practiceQueuedComboSteps > 0) {
+      this.practiceQueueTimer -= dt;
+      if (this.practiceQueueTimer <= 0) {
+        this.aimPoint.set(this.bossX, 0, this.bossZ);
+        this.cooldowns.primary = 0;
+        this.playerResource = this.playerMaxResource;
+        this.tryPlayerPrimary();
+        this.practiceQueuedComboSteps -= 1;
+        this.practiceQueueTimer = this.playerComboStep === 2 ? 0.36 : 0.32;
+      }
+    }
+
+    this.updatePlayer(dt);
+    if (this.bossModel) {
+      if (this.practiceAutoSpar) {
+        this.updateBoss(dt);
+      } else {
+        // Keep dummy facing player & breathing naturally with procedural skeletal rig!
+        const dx = this.playerX - this.bossX;
+        const dz = this.playerZ - this.bossZ;
+        this.bossYaw = Math.atan2(dx, dz);
+        this.bossModel.root.position.set(this.bossX, 0, this.bossZ);
+        this.bossModel.root.rotation.y = this.bossYaw;
+        this.animateCharacterIdle(this.bossModel, this.simTime, 1.0, true);
+      }
+    }
+    this.updateProjectiles(dt);
+    this.updateHazards(dt);
+  }
+
   private stepCombat(dt: number): void {
     this.matchElapsed += dt;
     this.telemetry.elapsedSeconds = this.matchElapsed;
@@ -2479,7 +2765,12 @@ export class AvengersRushEngine {
       if (this.cooldowns[k] > 0) this.cooldowns[k] = Math.max(0, this.cooldowns[k] - dt);
     });
     if (this.playerDodgeCooldown > 0) this.playerDodgeCooldown -= dt;
-    if (this.playerAnimTimer > 0) this.playerAnimTimer -= dt;
+    if (this.playerAnimTimer > 0) this.playerAnimTimer = Math.max(0, this.playerAnimTimer - dt);
+    if (this.playerAnimTimer <= 0) this.playerActionKind = 'none';
+    if (this.playerComboResetTimer > 0) {
+      this.playerComboResetTimer -= dt;
+      if (this.playerComboResetTimer <= 0) this.playerComboStep = 0;
+    }
     this.playerResource = Math.min(this.playerMaxResource, this.playerResource + hero.resourceRegen * dt);
 
     // Hold-to-block for Captain America
@@ -2537,7 +2828,13 @@ export class AvengersRushEngine {
         this.playerAnimTimer,
         this.playerBlocking,
         this.playerDodgeTimer > 0,
-        dt
+        dt,
+        {
+          attackDuration: this.playerAnimDuration,
+          comboStep: this.playerComboStep,
+          actionKind: this.playerActionKind,
+          isBoss: false,
+        }
       );
     }
   }
@@ -3120,9 +3417,32 @@ export class AvengersRushEngine {
     }
   }
 
-  private animateCharacterIdle(char: ArticulatedCharacter, t: number, amp = 1): void {
+  private animateCharacterIdle(
+    char: ArticulatedCharacter,
+    t: number,
+    amp = 1,
+    isBoss = false
+  ): void {
     if (char.isCustom) {
       if (char.mixer) char.mixer.update(0.016);
+      updateProceduralCharacterPose(
+        char.proceduralRig,
+        char.body,
+        {
+          time: t,
+          moving: false,
+          cycle: 0,
+          attackTimer: 0,
+          attackDuration: 0.3,
+          comboStep: 0,
+          actionKind: 'none',
+          blocking: false,
+          dodging: false,
+          isBoss,
+        },
+        Boolean(char.hasRealEmbeddedAnim),
+        0.016
+      );
       if (char.auraRing) char.auraRing.rotation.z += 0.008;
       return;
     }
@@ -3139,18 +3459,40 @@ export class AvengersRushEngine {
     attackTimer: number,
     blocking: boolean,
     dodging: boolean,
-    dt: number
+    dt: number,
+    meta?: {
+      attackDuration: number;
+      comboStep: number;
+      actionKind: 'none' | 'primary' | 'secondary' | 'special' | 'dodge' | 'block' | 'telegraph';
+      isBoss?: boolean;
+    }
   ): void {
     if (char.isCustom) {
       if (char.mixer) {
         char.mixer.timeScale = dodging ? 1.8 : moving ? 1.25 : 0.85;
         char.mixer.update(dt);
       }
-      if (dodging) {
-        char.body.rotation.x = 0.35;
-      } else {
-        char.body.rotation.x = THREE.MathUtils.damp(char.body.rotation.x, 0, 12, dt);
-      }
+      const inferredKind =
+        meta?.actionKind ??
+        (dodging ? 'dodge' : blocking ? 'block' : attackTimer > 0 ? 'telegraph' : 'none');
+      updateProceduralCharacterPose(
+        char.proceduralRig,
+        char.body,
+        {
+          time: this.simTime,
+          moving,
+          cycle,
+          attackTimer,
+          attackDuration: meta?.attackDuration ?? 0.45,
+          comboStep: meta?.comboStep ?? 1,
+          actionKind: inferredKind,
+          blocking,
+          dodging,
+          isBoss: meta?.isBoss ?? false,
+        },
+        Boolean(char.hasRealEmbeddedAnim),
+        dt
+      );
       if (char.auraRing) char.auraRing.rotation.z += dt * 0.5;
       this.updateHitFlash(char, dt);
       return;
@@ -3338,6 +3680,13 @@ export class AvengersRushEngine {
       activeSpecialBoss: this.activeSpecialBoss,
       bossTransformed: this.bossTransformed,
       heroTransformed: this.heroTransformed,
+      practiceTargetSlot: this.practiceTargetSlot,
+      practiceAutoSpar: this.practiceAutoSpar,
+      practiceHeroVariant: this.practiceHeroVariant,
+      comboCount: this.comboCount,
+      comboStep: this.playerComboStep,
+      comboDamage: Math.round(this.comboDamage),
+      comboHistory: this.comboHistory,
       viewerTargetSlot: this.viewerTargetSlot,
       viewerTargetVariant: this.viewerTargetVariant,
       customModelSlots: Object.keys(this.customAssets) as CharacterSlotId[],

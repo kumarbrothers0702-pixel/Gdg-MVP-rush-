@@ -96,3 +96,19 @@ These standalone bonus encounters keep the core 4-stage competition boss rush un
 - **Graphics Quality:** `Low` / `Medium` / `High` switcher + automatic software WebGL fallback detection.
 - **Dev Inspector (`` ` `` backtick):** Live config sliders, AI utility decision readout, Combat Memory profile, and instant stage jump buttons.
 - **Automated Verification (`tests/run-tests.ts`):** 7 invariant tests validating solo companion ban, 285s timeout defeat, player HP defeat, Doom solo-damage lock, Dual Resonance win lock, Combat Memory profiling, and Utility AI decision prioritization.
+
+---
+
+## 8. Procedural Skeletal Combo Motion & Practice Arena
+
+- **Original Figures & Textures Preserved:** Every `.glb` model keeps its exact original geometry, skeleton, and textures — no mesh swaps or emissive white-outs.
+- **Universal Skeletal Animator (`src/game/proceduralRig.ts`):** Binds Mixamo, Unreal/Fortnite, Biped, Source (`bip_`), and AdvancedSkeleton bones automatically with parent-world-quaternion compensation so characters breathe, sway, stride with knee bends, dodge, block, roar, and perform dynamic attacks instead of standing stiff.
+  - Characters with full embedded combat animations (`loki.glb`, `ultron.glb`, `gojira.glb`) keep their native clips layered with whole-body combat motion.
+  - `thanos.glb` skips its lone `'Loser'` gag clip so the combat rig drives him authentically in fights and Practice.
+- **3-Hit Combo Chain:** Primary attack (`LMB`) chains `Jab → Cross → Heavy Finisher Slam` with a `1.38×` damage bonus on the finisher.
+- **Dedicated `Practice` Arena:**
+  - Open from the **Title screen** (`Practice`) or directly inside **Character aesthetic** (`Practice`).
+  - Switch between **Iron Man**, **Captain America**, and **Thor** (with **Base / Alt Skin** toggle, e.g., **Unworthy Thor ↔ King Thor**).
+  - Switch sparring targets across **Loki**, **Ultron**, **Thanos**, **Doctor Doom**, **Godzilla**, **Hela**, and **Surtur** with infinite regenerating HP and no 285s match timer.
+  - Toggle **`Auto-Spar`**, inspect live combo count / damage / move chain, or trigger one-click **`Run 3-Hit Combo`**, **`Test Special (Q)`**, and **`Reset Combo`**.
+

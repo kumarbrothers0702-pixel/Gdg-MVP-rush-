@@ -24,6 +24,7 @@ import {
   GameUISnapshot,
   HeroId,
   ModelVariant,
+  SpecialBossId,
   SpecialEventId,
   StageId,
 } from '../game/types';
@@ -36,6 +37,7 @@ interface ModelViewerOverlayProps {
   onPlayHero: (heroId: HeroId) => void;
   onFightVillain: (stageId: StageId) => void;
   onStartSpecial: (eventId: SpecialEventId) => void;
+  onOpenPractice: (heroId?: HeroId, targetSlot?: StageId | SpecialBossId) => void;
   onSelectClip: (index: number) => void;
   onTogglePlaying: () => void;
   onToggleAutoRotate: () => void;
@@ -51,6 +53,7 @@ export function ModelViewerOverlay({
   onPlayHero,
   onFightVillain,
   onStartSpecial,
+  onOpenPractice,
   onSelectClip,
   onTogglePlaying,
   onToggleAutoRotate,
@@ -360,6 +363,18 @@ export function ModelViewerOverlay({
                     Reset Model
                   </button>
                 )}
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    isHeroSlot(activeSlot)
+                      ? onOpenPractice(activeSlot)
+                      : onOpenPractice('thor', activeSlot)
+                  }
+                  className="rounded border border-amber-400/70 bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-200 transition-colors hover:bg-amber-500/25 whitespace-nowrap"
+                >
+                  Practice
+                </button>
 
                 {isHeroSlot(activeSlot) ? (
                   <button

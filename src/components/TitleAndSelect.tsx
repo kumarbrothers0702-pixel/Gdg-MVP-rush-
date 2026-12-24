@@ -11,6 +11,7 @@ interface TitleAndSelectProps {
   onOpenSelect: () => void;
   onBackToTitle: () => void;
   onOpenViewer: () => void;
+  onOpenPractice: () => void;
   onTriggerUpload: () => void;
   onSelectHero: (id: HeroId) => void;
   onStart: (id: HeroId) => void;
@@ -27,6 +28,7 @@ export function TitleAndSelect({
   onOpenSelect,
   onBackToTitle,
   onOpenViewer,
+  onOpenPractice,
   onTriggerUpload,
   onSelectHero,
   onStart,
@@ -124,6 +126,13 @@ export function TitleAndSelect({
               className="rounded-md border border-slate-500/80 bg-[rgba(15,23,42,0.82)] px-6 py-3 text-sm font-semibold text-slate-100 transition-colors hover:border-slate-300 hover:text-white whitespace-nowrap"
             >
               Quick Play ({hero.name})
+            </button>
+            <button
+              type="button"
+              onClick={onOpenPractice}
+              className="rounded-md border border-amber-400/75 bg-[rgba(15,23,42,0.84)] px-6 py-3 text-sm font-semibold text-amber-200 transition-colors hover:border-amber-300 hover:text-white whitespace-nowrap"
+            >
+              Practice
             </button>
           </div>
           <p className="mt-4 text-xs text-slate-400">

@@ -67,6 +67,12 @@ Chronological record of all code changes, model organization, GitHub push/pull s
    - **Root Cause:** `updateHitFlash()` in `src/game/engine.ts` overwrote `m.emissive.setHex(0xffffff)` on hit without restoring the original emissive color afterward. Because glTF `.glb` materials commonly ship with `emissiveIntensity = 1.0` and black emissive color, taking a single hit turned textured models (e.g. Surtur, Thor) solid white permanently.
    - **Fix:** Removed material emissive mutation completely from `updateHitFlash()` so characters never white out; hit feedback remains crisp via VFX bursts, camera shake, audio, and health bars.
 
+9. **Procedural Skeletal Combo Animator & `Practice` Arena**
+   - Added `src/game/proceduralRig.ts` to bind Mixamo, Unreal/Fortnite, Biped, Source, and AdvancedSkeleton rigs without touching geometry or textures, driving idle breathing, stride with knee bends, 3-hit combos (`Jab → Cross → Heavy Finisher Slam`), secondary thrust/guard, dodge lunges, special slams, and boss telegraph roars.
+   - Updated `src/game/customModels.ts` to skip auto-playing Thanos's lone `'Loser'` clip so the procedural combat rig drives Thanos cleanly.
+   - Added `'practice'` phase, 3-hit combo state (`1.38×` finisher bonus), and full Practice API in `src/game/engine.ts` (`openPractice`, `setPracticeHero`, `setPracticeTarget`, `setPracticeAutoSpar`, `runPracticeCombo`, `triggerPracticeSpecial`, `resetPracticeCombo`).
+   - Created `src/components/PracticeOverlay.tsx` and linked **Practice** entry points on both the **Title screen** (`src/components/TitleAndSelect.tsx`) and **Character aesthetic** viewer (`src/components/ModelViewerOverlay.tsx`) via `src/App.tsx`.
+
 ---
 
 ## 2. Current `public/models/` File Map (13 Active `.glb` Models)

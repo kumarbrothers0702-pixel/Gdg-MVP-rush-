@@ -4,6 +4,7 @@ import { DevInspector } from './components/DevInspector';
 import { EndScreen } from './components/EndScreen';
 import { GameHUD } from './components/GameHUD';
 import { ModelViewerOverlay } from './components/ModelViewerOverlay';
+import { PracticeOverlay } from './components/PracticeOverlay';
 import { TitleAndSelect } from './components/TitleAndSelect';
 import { getSlotDisplayName } from './game/customModels';
 import { AvengersRushEngine } from './game/engine';
@@ -14,6 +15,7 @@ import {
   GraphicsQuality,
   HeroId,
   ModelVariant,
+  SpecialBossId,
   SpecialEventId,
   StageId,
 } from './game/types';
@@ -54,6 +56,8 @@ export default function App() {
   const handleBackToTitle = () => engineRef.current?.returnToTitle();
   const handleOpenViewer = () => engineRef.current?.openModelViewer('ironman');
   const handleCloseViewer = () => engineRef.current?.closeModelViewer();
+  const handleOpenPractice = (heroId?: HeroId, targetSlot?: StageId | SpecialBossId) =>
+    engineRef.current?.openPractice(heroId, targetSlot);
   const handleChangeHero = () => engineRef.current?.returnToSelect();
   const handleRestart = () => engineRef.current?.restartMatch();
   const handleToggleMute = () => {
@@ -158,6 +162,7 @@ export default function App() {
           onOpenSelect={handleOpenSelect}
           onBackToTitle={handleBackToTitle}
           onOpenViewer={handleOpenViewer}
+          onOpenPractice={() => handleOpenPractice(snap.selectedHero)}
           onTriggerUpload={triggerUpload}
           onSelectHero={handleSelectHero}
           onStart={handleStart}
@@ -175,6 +180,7 @@ export default function App() {
           onPlayHero={handleStart}
           onFightVillain={handleJumpStage}
           onStartSpecial={handleStartSpecial}
+          onOpenPractice={handleOpenPractice}
           onSelectClip={(idx) => engineRef.current?.setViewerClip(idx)}
           onTogglePlaying={() =>
             engineRef.current?.setViewerPlaying(!(snap.customModel?.animationPlaying ?? true))
@@ -186,6 +192,21 @@ export default function App() {
           onClearModel={() =>
             engineRef.current?.clearCustomGLB(snap.viewerTargetSlot, snap.viewerTargetVariant)
           }
+        />
+      )}
+
+      {snap && snap.phase === 'practice' && (
+        <PracticeOverlay
+          snap={snap}
+          onSelectHero={(heroId, variant) => engineRef.current?.setPracticeHero(heroId, variant)}
+          onSelectTarget={(targetSlot) => engineRef.current?.setPracticeTarget(targetSlot)}
+          onToggleAutoSpar={() =>
+            engineRef.current?.setPracticeAutoSpar(!snap.practiceAutoSpar)
+          }
+          onRunCombo={() => engineRef.current?.runPracticeCombo()}
+          onTriggerSpecial={() => engineRef.current?.triggerPracticeSpecial()}
+          onResetCombo={() => engineRef.current?.resetPracticeCombo()}
+          onBack={handleBackToTitle}
         />
       )}
 

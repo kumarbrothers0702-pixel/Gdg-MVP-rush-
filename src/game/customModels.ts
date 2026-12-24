@@ -4,6 +4,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 import { HEROES } from './heroes';
 import { ArticulatedCharacter } from './models';
+import { bindProceduralRig } from './proceduralRig';
 import {
   CharacterCategory,
   CharacterSlotId,
@@ -373,14 +374,20 @@ export function buildCustomCharacterRig(
     }
   });
 
-  // Play embedded GLB animations automatically if present
+  // Play embedded GLB animations automatically if present (skip gag clip 'Loser' on Thanos so combat rig drives him!)
+  const realClips = asset.animations.filter((c) => !/^loser$/i.test(c.name.trim()));
   let mixer: THREE.AnimationMixer | undefined;
-  if (asset.animations.length > 0) {
+  let hasRealEmbeddedAnim = false;
+  if (realClips.length > 0) {
     mixer = new THREE.AnimationMixer(cloned);
-    const clip = asset.animations[0];
+    const clip = realClips[0];
     const action = mixer.clipAction(clip);
     action.reset().play();
+    hasRealEmbeddedAnim = true;
   }
+
+  // Bind universal skeleton bones for live procedural idle, stride, and combo motions
+  const proceduralRig = bindProceduralRig(cloned);
 
   // Subtle floor ring sized to match heroes vs bosses vs kaiju/Surtur for spatial readability
   const isBoss = asset.kind !== 'hero';
@@ -468,6 +475,8 @@ export function buildCustomCharacterRig(
     hitFlashTimer: 0,
     baseEmissives,
     mixer,
+    proceduralRig,
+    hasRealEmbeddedAnim,
     isCustom: true,
   };
 }

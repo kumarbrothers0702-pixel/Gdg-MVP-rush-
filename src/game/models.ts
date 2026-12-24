@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { ProceduralRig } from './proceduralRig';
 import { HeroId, StageId } from './types';
 
 export interface ArticulatedCharacter {
@@ -18,6 +19,8 @@ export interface ArticulatedCharacter {
   hitFlashTimer: number;
   baseEmissives: number[];
   mixer?: THREE.AnimationMixer;
+  proceduralRig?: ProceduralRig;
+  hasRealEmbeddedAnim?: boolean;
   isCustom?: boolean;
 }
 
