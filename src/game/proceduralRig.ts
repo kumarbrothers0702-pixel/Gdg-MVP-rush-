@@ -27,6 +27,21 @@ export interface ProceduralRig {
   hipRestY: number;
 }
 
+export type ProceduralActionKind =
+  | 'none'
+  | 'primary'
+  | 'secondary'
+  | 'special'
+  | 'dodge'
+  | 'block'
+  | 'telegraph'
+  | 'gauntlet_power'
+  | 'gauntlet_mind'
+  | 'doom_magic'
+  | 'doom_summon'
+  | 'sword_sweep'
+  | 'roar';
+
 export interface ProceduralPoseInput {
   time: number;
   moving: boolean;
@@ -34,10 +49,11 @@ export interface ProceduralPoseInput {
   attackTimer: number;
   attackDuration: number;
   comboStep: number; // 0 = none, 1 = jab, 2 = cross, 3 = finisher
-  actionKind: 'none' | 'primary' | 'secondary' | 'special' | 'dodge' | 'block' | 'telegraph';
+  actionKind: ProceduralActionKind;
   blocking: boolean;
   dodging: boolean;
   isBoss?: boolean;
+  slotId?: string;
 }
 
 const SKIP_RE = /(twist|hlp|helper|ref_|_end|end_|ik_|ctrl|fx|_fx|socket|attach|weapon|prop|cloth|cape|skirt|hair|finger|thumb|index|middle|ring|pinky|toe|eye|jaw|tongue|brow|lip|cheek|ear|nose|corrective|roll)/i;
@@ -157,7 +173,7 @@ export function updateProceduralCharacterPose(
   hasEmbeddedAnim: boolean,
   dt: number
 ): void {
-  const { time, moving, cycle, attackTimer, attackDuration, comboStep, actionKind, blocking, dodging, isBoss } = pose;
+  const { time, moving, cycle, attackTimer, attackDuration, comboStep, actionKind, blocking, dodging, isBoss, slotId } = pose;
   const speedScale = isBoss ? 0.78 : 1.0;
 
   // Normalized 0..1 progress through active attack
@@ -179,7 +195,59 @@ export function updateProceduralCharacterPose(
     targetBodyY = -0.05;
     targetBodyPitch = -0.08;
   } else if (attackTimer > 0 && actionKind !== 'none') {
-    if (actionKind === 'special') {
+    if (actionKind === 'gauntlet_power') {
+      // Thanos Power Stone Slam: heavy raise & twist -> crushing ground smash
+      if (p < 0.46) {
+        const w = p / 0.46;
+        targetBodyY = Math.sin(w * Math.PI * 0.5) * 0.52;
+        targetBodyPitch = -0.24 * w;
+        targetBodyYaw = -0.52 * w;
+        targetBodyRoll = 0.08 * w;
+      } else {
+        const s = Math.min(1, (p - 0.46) / 0.34);
+        targetBodyY = Math.max(0, (1 - s * 1.15) * 0.52);
+        targetBodyPitch = THREE.MathUtils.lerp(-0.24, 0.34, s);
+        targetBodyYaw = THREE.MathUtils.lerp(-0.52, 0.38, s);
+        targetBodyZ = Math.sin(s * Math.PI) * 0.55;
+      }
+    } else if (actionKind === 'gauntlet_mind') {
+      // Thanos Mind Stone Beam: planted recoil & focused thrust
+      const s = Math.sin(p * Math.PI);
+      targetBodyYaw = -0.34 * s;
+      targetBodyPitch = 0.06 * s;
+      targetBodyZ = -0.14 * s + (p < 0.25 ? 0.2 * (p / 0.25) : 0);
+      targetBodyY = 0.06 * s;
+    } else if (actionKind === 'doom_magic') {
+      // Doctor Doom black & green arcane cast: levitating command & thrust
+      const s = Math.sin(p * Math.PI);
+      targetBodyY = 0.24 + 0.22 * s;
+      targetBodyYaw = THREE.MathUtils.lerp(-0.38, 0.42, p);
+      targetBodyPitch = p < 0.35 ? -0.14 * (p / 0.35) : 0.16 * s;
+      targetBodyZ = 0.22 * s;
+    } else if (actionKind === 'doom_summon') {
+      // Doctor Doom Dark Rift ritual: ominous rise then downward command slam
+      if (p < 0.52) {
+        const w = p / 0.52;
+        targetBodyY = 0.25 + w * 0.85;
+        targetBodyPitch = -0.24 * w;
+        targetBodyYaw = Math.sin(w * Math.PI * 2) * 0.18;
+      } else {
+        const s = Math.min(1, (p - 0.52) / 0.48);
+        targetBodyY = THREE.MathUtils.lerp(1.1, 0.12, s);
+        targetBodyPitch = THREE.MathUtils.lerp(-0.24, 0.26, s);
+        targetBodyZ = 0.32 * Math.sin(s * Math.PI);
+      }
+    } else if (actionKind === 'sword_sweep') {
+      const s = Math.sin(p * Math.PI);
+      targetBodyYaw = THREE.MathUtils.lerp(-0.62, 0.68, p);
+      targetBodyPitch = 0.2 * s;
+      targetBodyZ = 0.42 * s;
+      targetBodyY = 0.14 * s;
+    } else if (actionKind === 'roar') {
+      const s = Math.sin(p * Math.PI);
+      targetBodyPitch = -0.26 * s - Math.sin(time * 20) * 0.03 * s;
+      targetBodyY = 0.22 * s;
+    } else if (actionKind === 'special') {
       // Dramatic leap windup -> heavy ground slam!
       if (p < 0.42) {
         const w = p / 0.42;
@@ -218,25 +286,37 @@ export function updateProceduralCharacterPose(
       targetBodyPitch = 0.11 * arc;
     }
   } else if (moving) {
-    targetBodyY = Math.abs(Math.sin(cycle)) * 0.09 * speedScale;
-    targetBodyPitch = 0.11;
-    targetBodyRoll = Math.sin(cycle) * 0.035;
+    targetBodyY =
+      slotId === 'doom'
+        ? 0.22 + Math.sin(time * 3.2) * 0.08
+        : Math.abs(Math.sin(cycle)) * 0.09 * speedScale;
+    targetBodyPitch = slotId === 'doom' ? 0.15 : 0.11;
+    targetBodyRoll = Math.sin(cycle) * (slotId === 'doom' ? 0.05 : 0.035);
+  } else if (slotId === 'doom') {
+    // Regal mystic hover idle for Doctor Doom
+    targetBodyY = 0.18 + Math.sin(time * 2.1) * 0.09;
+    targetBodyYaw = Math.sin(time * 0.9) * 0.08;
+    targetBodyRoll = Math.sin(time * 1.3) * 0.03;
+  } else if (slotId === 'thanos') {
+    // Heavy warlord breathing & subtle shoulder sway
+    targetBodyY = Math.sin(time * 1.8) * 0.04;
+    targetBodyYaw = Math.sin(time * 0.75) * 0.07;
   } else {
     targetBodyY = Math.sin(time * 2.2) * 0.025;
   }
 
-  bodyGroup.position.y = THREE.MathUtils.damp(bodyGroup.position.y, targetBodyY, 14, dt);
-  bodyGroup.position.z = THREE.MathUtils.damp(bodyGroup.position.z, targetBodyZ, 14, dt);
-  bodyGroup.rotation.x = THREE.MathUtils.damp(bodyGroup.rotation.x, targetBodyPitch, 14, dt);
-  bodyGroup.rotation.y = THREE.MathUtils.damp(bodyGroup.rotation.y, targetBodyYaw, 15, dt);
-  bodyGroup.rotation.z = THREE.MathUtils.damp(bodyGroup.rotation.z, targetBodyRoll, 14, dt);
+  bodyGroup.position.y = THREE.MathUtils.damp(bodyGroup.position.y, targetBodyY, 13, dt);
+  bodyGroup.position.z = THREE.MathUtils.damp(bodyGroup.position.z, targetBodyZ, 13, dt);
+  bodyGroup.rotation.x = THREE.MathUtils.damp(bodyGroup.rotation.x, targetBodyPitch, 13, dt);
+  bodyGroup.rotation.y = THREE.MathUtils.damp(bodyGroup.rotation.y, targetBodyYaw, 14, dt);
+  bodyGroup.rotation.z = THREE.MathUtils.damp(bodyGroup.rotation.z, targetBodyRoll, 13, dt);
 
   // Skip overriding bones when a model already plays real embedded combat/idle animations
   if (!rig || rig.boneCount === 0 || hasEmbeddedAnim) return;
 
   // --- 2. Skeletal Bone Pose Targets (character-space deltas) ---
-  const breath = Math.sin(time * 2.4);
-  const sway = Math.sin(time * 1.45);
+  const breath = Math.sin(time * (isBoss ? 2.0 : 2.4));
+  const sway = Math.sin(time * (isBoss ? 1.1 : 1.45));
   const stride = moving ? Math.sin(cycle) : 0;
   const kneeL = moving ? Math.max(0, Math.sin(cycle + 0.9)) * 0.65 : 0.06;
   const kneeR = moving ? Math.max(0, Math.sin(cycle + Math.PI + 0.9)) * 0.65 : 0.06;
@@ -244,11 +324,11 @@ export function updateProceduralCharacterPose(
   let spinePitch = 0.04 + breath * 0.03;
   let spineYaw = sway * 0.04;
   let chestPitch = breath * 0.035;
-  let chestYaw = moving ? -stride * 0.12 : 0;
+  let chestYaw = moving ? -stride * 0.12 : sway * 0.06;
   let headPitch = -0.04 - breath * 0.02;
-  let headYaw = -sway * 0.06;
+  let headYaw = -sway * 0.08;
 
-  // Slight combat-ready arm drop from rest/T-pose (negative Z brings right arm down? Keep conservative + natural forward guard!)
+  // Distinct idle fighting stances so every character looks alive & in character
   let lArmX = moving ? stride * 0.55 : -0.22 + breath * 0.05;
   let rArmX = moving ? -stride * 0.55 : -0.28 - breath * 0.05;
   let lArmZ = 0.14;
@@ -260,6 +340,40 @@ export function updateProceduralCharacterPose(
   let rThighX = moving ? stride * 0.52 : 0.05;
   let lCalfX = kneeL;
   let rCalfX = kneeR;
+
+  if (!moving && slotId === 'thanos') {
+    // Thanos holds his Infinity Gauntlet (left arm) poised forward, inspecting/flexing power
+    spinePitch = 0.06 + breath * 0.04;
+    chestYaw = -0.12 + sway * 0.07;
+    lArmX = -0.78 + Math.sin(time * 2.2) * 0.1;
+    lArmZ = 0.28;
+    lForeX = -0.68 + Math.sin(time * 2.6) * 0.08;
+    rArmX = -0.24 - breath * 0.05;
+    rArmZ = -0.26;
+    rForeX = -0.38;
+    lThighX = -0.14;
+    rThighX = 0.12;
+  } else if (!moving && slotId === 'doom') {
+    // Doctor Doom hovers in a poised arcane stance, emerald energy ready in both hands
+    spinePitch = -0.03 + breath * 0.04;
+    chestPitch = -0.04 + breath * 0.04;
+    lArmX = -0.68 + Math.sin(time * 2.3) * 0.14;
+    rArmX = -0.64 - Math.sin(time * 2.3 + 0.8) * 0.14;
+    lArmZ = 0.38 + sway * 0.08;
+    rArmZ = -0.38 - sway * 0.08;
+    lForeX = -0.62;
+    rForeX = -0.58;
+    lThighX = 0.16;
+    rThighX = 0.24;
+    lCalfX = 0.28;
+    rCalfX = 0.42;
+  } else if (!moving && (slotId === 'hela' || slotId === 'surtur')) {
+    lArmX = -0.32 + breath * 0.06;
+    rArmX = -0.45 - breath * 0.06;
+    lArmZ = 0.24;
+    rArmZ = -0.28;
+    rForeX = -0.58;
+  }
 
   if (dodging) {
     spinePitch = 0.28;
@@ -279,7 +393,128 @@ export function updateProceduralCharacterPose(
     rArmX = -0.6;
     rForeX = -0.7;
   } else if (attackTimer > 0 && actionKind !== 'none') {
-    if (actionKind === 'special') {
+    if (actionKind === 'gauntlet_power') {
+      // Thanos Power Stone Slam: raise left gauntlet high overhead, then slam earth-shatteringly!
+      if (p < 0.46) {
+        const w = p / 0.46;
+        spinePitch = -0.26 * w;
+        chestYaw = -0.58 * w;
+        headPitch = -0.28 * w;
+        lArmX = THREE.MathUtils.lerp(-0.6, -2.65, w);
+        lArmZ = THREE.MathUtils.lerp(0.25, 0.42, w);
+        lForeX = -0.18;
+        rArmX = -0.42 - 0.3 * w;
+        rArmZ = -0.45;
+        rForeX = -0.55;
+        lThighX = -0.35 * w;
+        rThighX = 0.28 * w;
+      } else {
+        const s = Math.min(1, (p - 0.46) / 0.34);
+        spinePitch = THREE.MathUtils.lerp(-0.26, 0.52, s);
+        chestYaw = THREE.MathUtils.lerp(-0.58, 0.48, s);
+        headPitch = THREE.MathUtils.lerp(-0.28, 0.18, s);
+        lArmX = THREE.MathUtils.lerp(-2.65, -0.52, s);
+        lArmZ = THREE.MathUtils.lerp(0.42, -0.24, s);
+        lForeX = -0.32;
+        rArmX = -0.25;
+        rArmZ = -0.55;
+        rForeX = -0.45;
+        lThighX = -0.42;
+        lCalfX = 0.52;
+        rThighX = 0.35;
+      }
+    } else if (actionKind === 'gauntlet_mind') {
+      // Thanos Mind Stone Beam: lock target, thrust left gauntlet straight forward!
+      const s = Math.sin(Math.min(1, p * 1.15) * Math.PI);
+      const hold = p < 0.2 ? p / 0.2 : p > 0.82 ? (1 - p) / 0.18 : 1;
+      spinePitch = -0.05 * hold;
+      chestYaw = -0.38 * hold;
+      headYaw = 0.32 * hold;
+      headPitch = -0.06 * hold;
+      lArmX = THREE.MathUtils.lerp(-0.6, -1.56, hold);
+      lArmZ = 0.08;
+      lForeX = -0.06;
+      rArmX = -0.35 + s * 0.2;
+      rArmZ = -0.42;
+      rForeX = -0.78;
+      lThighX = -0.28 * hold;
+      rThighX = 0.26 * hold;
+      lCalfX = 0.25 * hold;
+    } else if (actionKind === 'doom_magic') {
+      // Doctor Doom Black & Green Arcane Cast: sweeping gather -> dual-palm sorcerer blast
+      if (p < 0.38) {
+        const w = p / 0.38;
+        spinePitch = -0.16 * w;
+        chestYaw = -0.32 * w;
+        lArmX = THREE.MathUtils.lerp(-0.6, -1.35, w);
+        rArmX = THREE.MathUtils.lerp(-0.6, -1.15, w);
+        lArmZ = THREE.MathUtils.lerp(0.35, 1.08, w);
+        rArmZ = THREE.MathUtils.lerp(-0.35, -1.08, w);
+        lForeX = -0.75 * w;
+        rForeX = -0.75 * w;
+      } else {
+        const s = Math.min(1, (p - 0.38) / 0.38);
+        spinePitch = THREE.MathUtils.lerp(-0.16, 0.22, s);
+        chestYaw = THREE.MathUtils.lerp(-0.32, 0.38, s);
+        lArmX = THREE.MathUtils.lerp(-1.35, -1.58, s);
+        rArmX = THREE.MathUtils.lerp(-1.15, -1.48, s);
+        lArmZ = THREE.MathUtils.lerp(1.08, 0.14, s);
+        rArmZ = THREE.MathUtils.lerp(-1.08, -0.14, s);
+        lForeX = -0.12;
+        rForeX = -0.12;
+      }
+      lThighX = 0.18;
+      rThighX = 0.3;
+      lCalfX = 0.34;
+      rCalfX = 0.5;
+    } else if (actionKind === 'doom_summon') {
+      // Doctor Doom Dark Rift Invocation: ascend, arms flung wide to sky, then command downward!
+      if (p < 0.54) {
+        const w = p / 0.54;
+        spinePitch = -0.28 * w;
+        chestPitch = -0.18 * w;
+        headPitch = -0.35 * w;
+        lArmX = THREE.MathUtils.lerp(-0.6, -2.45, w);
+        rArmX = THREE.MathUtils.lerp(-0.6, -2.45, w);
+        lArmZ = 0.65 * w;
+        rArmZ = -0.65 * w;
+        lForeX = -0.22;
+        rForeX = -0.22;
+      } else {
+        const s = Math.min(1, (p - 0.54) / 0.36);
+        spinePitch = THREE.MathUtils.lerp(-0.28, 0.32, s);
+        headPitch = THREE.MathUtils.lerp(-0.35, 0.16, s);
+        lArmX = THREE.MathUtils.lerp(-2.45, -0.92, s);
+        rArmX = THREE.MathUtils.lerp(-2.45, -0.92, s);
+        lArmZ = THREE.MathUtils.lerp(0.65, 0.2, s);
+        rArmZ = THREE.MathUtils.lerp(-0.65, -0.2, s);
+        lForeX = -0.3;
+        rForeX = -0.3;
+      }
+      lThighX = 0.22;
+      rThighX = 0.36;
+      lCalfX = 0.42;
+      rCalfX = 0.58;
+    } else if (actionKind === 'sword_sweep') {
+      const s = Math.sin(p * Math.PI);
+      spinePitch = 0.18 * s;
+      chestYaw = THREE.MathUtils.lerp(-0.68, 0.72, p);
+      rArmX = -1.65 * s - 0.25;
+      rArmZ = THREE.MathUtils.lerp(-0.92, 0.68, p);
+      rForeX = -0.18;
+      lArmX = -0.75 * s - 0.2;
+      lArmZ = 0.42;
+      lForeX = -0.45;
+    } else if (actionKind === 'roar') {
+      const s = Math.sin(p * Math.PI);
+      spinePitch = -0.28 * s;
+      chestPitch = -0.2 * s;
+      headPitch = -0.32 * s;
+      lArmX = -1.1 * s - 0.3;
+      rArmX = -1.1 * s - 0.3;
+      lArmZ = 0.75 * s + 0.15;
+      rArmZ = -0.75 * s - 0.15;
+    } else if (actionKind === 'special') {
       if (p < 0.42) {
         // Overhead power charge windup
         const w = p / 0.42;

@@ -110,5 +110,9 @@ These standalone bonus encounters keep the core 4-stage competition boss rush un
   - Open from the **Title screen** (`Practice`) or directly inside **Character aesthetic** (`Practice`).
   - Switch between **Iron Man**, **Captain America**, and **Thor** (with **Base / Alt Skin** toggle, e.g., **Unworthy Thor ↔ King Thor**).
   - Switch sparring targets across **Loki**, **Ultron**, **Thanos**, **Doctor Doom**, **Godzilla**, **Hela**, and **Surtur** with infinite regenerating HP and no 285s match timer.
-  - Toggle **`Auto-Spar`**, inspect live combo count / damage / move chain, or trigger one-click **`Run 3-Hit Combo`**, **`Test Special (Q)`**, and **`Reset Combo`**.
+  - Toggle **`Auto-Spar`**, inspect live combo count / damage / move chain, or trigger one-click **`Run 3-Hit Combo`**, **`Test Special (Q)`**, **`Reset Combo`**, and each villain's signature move buttons (**`Stone Attack` / `Power Surge`** for Thanos, **`Dark Magic` / `Rift Eruption`** for Doctor Doom, **`Atomic Breath` / `Atomic Roar`** for Godzilla, **`Nightsword` / `Spire`** for Hela, **`Sword Slam` / `Apocalypse`** for Surtur).
+- **Signature Villain Skeletal Attacks & Hand VFX:**
+  - **Thanos:** Poised Infinity Gauntlet idle stance with ambient shimmer; alternates between **Power Stone Slam** (overhead gauntlet raise → ground smash + violet energy pillar/shockwave + Reality Vortex special) and **Mind Stone Beam** (planted forward gauntlet thrust firing a golden psychic beam).
+  - **Doctor Doom:** Levitating sorcerer hover idle with black-and-emerald hand sparks; performs **Black & Green Arcane Volley** (sweeping dual-palm cast launching an obsidian shadow orb flanked by emerald bolts and beams) and **Dark Rift Eruption** (ritual skyward levitation summoning black-and-emerald rift pillars).
+  - **Hela / Surtur / Godzilla:** Dedicated `sword_sweep` cleaves and chest-heaving `roar` animations synced to their Nightsword volleys, Twilight Sword slams, and Atomic Breath beams.
 

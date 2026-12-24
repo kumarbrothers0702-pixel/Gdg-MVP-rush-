@@ -73,6 +73,11 @@ Chronological record of all code changes, model organization, GitHub push/pull s
    - Added `'practice'` phase, 3-hit combo state (`1.38×` finisher bonus), and full Practice API in `src/game/engine.ts` (`openPractice`, `setPracticeHero`, `setPracticeTarget`, `setPracticeAutoSpar`, `runPracticeCombo`, `triggerPracticeSpecial`, `resetPracticeCombo`).
    - Created `src/components/PracticeOverlay.tsx` and linked **Practice** entry points on both the **Title screen** (`src/components/TitleAndSelect.tsx`) and **Character aesthetic** viewer (`src/components/ModelViewerOverlay.tsx`) via `src/App.tsx`.
 
+10. **Signature Villain Motions & Attacks (Thanos Stones & Doctor Doom Black/Green Magic)**
+    - Extended `src/game/proceduralRig.ts` with `gauntlet_power`, `gauntlet_mind`, `doom_magic`, `doom_summon`, `sword_sweep`, and `roar` actions plus menacing idle stances (Thanos poised Infinity Gauntlet sway, Doctor Doom mystic levitating hover).
+    - Replaced inline attack firing in `src/game/engine.ts` with `executeBossAttack()` and `updateBossAmbientFx()` so **Thanos** alternates between **Power Stone Slam** (violet pillar/shockwave/vortex) and **Mind Stone Beam** (golden gauntlet beam), **Doctor Doom** casts **Black & Green Arcane Volley** (obsidian shadow orb + emerald beams/sparks) and **Dark Rift Eruption**, and **Hela**, **Surtur**, **Godzilla**, **Loki**, and **Ultron** each have synced moves and VFX.
+    - Added `triggerPracticeBossAttack(isSpecial)` and dynamic move buttons in `src/components/PracticeOverlay.tsx` (wired in `src/App.tsx`) to preview every villain's signature attacks on demand inside **Practice**.
+
 ---
 
 ## 2. Current `public/models/` File Map (13 Active `.glb` Models)

@@ -4,6 +4,7 @@ import {
   ChevronUp,
   Play,
   RotateCcw,
+  Sparkles,
   Swords,
   Zap,
 } from 'lucide-react';
@@ -29,8 +30,29 @@ interface PracticeOverlayProps {
   onToggleAutoSpar: () => void;
   onRunCombo: () => void;
   onTriggerSpecial: () => void;
+  onTriggerBossAttack: () => void;
+  onTriggerBossSpecial: () => void;
   onResetCombo: () => void;
   onBack: () => void;
+}
+
+function getBossMoveLabels(slot: StageId | SpecialBossId): { attack: string; special: string } {
+  switch (slot) {
+    case 'thanos':
+      return { attack: 'Stone Attack', special: 'Power Surge' };
+    case 'doom':
+      return { attack: 'Dark Magic', special: 'Rift Eruption' };
+    case 'gojira':
+      return { attack: 'Atomic Breath', special: 'Atomic Roar' };
+    case 'hela':
+      return { attack: 'Nightsword', special: 'Spire' };
+    case 'surtur':
+      return { attack: 'Sword Slam', special: 'Apocalypse' };
+    case 'ultron':
+      return { attack: 'Tri-Beam', special: 'Pulse' };
+    default:
+      return { attack: 'Scepter Bolt', special: 'Trap' };
+  }
 }
 
 const TARGET_SLOTS: Array<StageId | SpecialBossId> = [
@@ -45,10 +67,13 @@ export function PracticeOverlay({
   onToggleAutoSpar,
   onRunCombo,
   onTriggerSpecial,
+  onTriggerBossAttack,
+  onTriggerBossSpecial,
   onResetCombo,
   onBack,
 }: PracticeOverlayProps) {
   const [collapsed, setCollapsed] = useState(false);
+  const bossLabels = getBossMoveLabels(snap.practiceTargetSlot);
 
   const heroName = getSlotDisplayName(snap.selectedHero);
   const heroVariantLabel = getSlotVariantLabel(snap.selectedHero, snap.practiceHeroVariant);
@@ -239,6 +264,22 @@ export function PracticeOverlay({
                 >
                   <Zap className="h-3.5 w-3.5" />
                   Test Special (Q)
+                </button>
+                <button
+                  type="button"
+                  onClick={onTriggerBossAttack}
+                  className="flex items-center gap-1.5 rounded border border-emerald-400/80 bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-100 transition-colors hover:bg-emerald-500/25 whitespace-nowrap"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  {targetName}: {bossLabels.attack}
+                </button>
+                <button
+                  type="button"
+                  onClick={onTriggerBossSpecial}
+                  className="flex items-center gap-1.5 rounded border border-fuchsia-400/80 bg-fuchsia-500/15 px-3 py-1.5 text-xs font-semibold text-fuchsia-100 transition-colors hover:bg-fuchsia-500/25 whitespace-nowrap"
+                >
+                  <Swords className="h-3.5 w-3.5" />
+                  {bossLabels.special}
                 </button>
                 <button
                   type="button"

@@ -46,7 +46,7 @@ import {
   buildMinionModel,
   disposeCharacter,
 } from './models';
-import { updateProceduralCharacterPose } from './proceduralRig';
+import { ProceduralActionKind, updateProceduralCharacterPose } from './proceduralRig';
 import { ArenaTextureSet, createProceduralTextures, disposeTextures } from './textures';
 import {
   AIDecisionSnapshot,
@@ -262,6 +262,10 @@ export class AvengersRushEngine {
   private bossTeleportTimer = 7.5;
   private bossStaggerTimer = 0;
   private bossTelegraphTimer = 0;
+  private bossActionKind: ProceduralActionKind = 'none';
+  private bossAnimDuration = 0.85;
+  private bossAttackIndex = 0;
+  private bossAmbientFxTimer = 0;
   private bossTelegraphTarget: 'player' | 'companion' = 'player';
   private bossAnimCycle = 0;
   private bossSoloBlockedFlash = 0;
@@ -1174,6 +1178,13 @@ export class AvengersRushEngine {
     this.playerResource = this.playerMaxResource;
     this.cooldowns.special = 0;
     this.tryPlayerSpecial();
+    this.emitSnapshot(true);
+  }
+
+  public triggerPracticeBossAttack(isSpecial = false): void {
+    this.audio.unlock();
+    if (this.phase !== 'practice' || !this.bossModel) return;
+    this.executeBossAttack(isSpecial, this.playerX, this.playerZ, true);
     this.emitSnapshot(true);
   }
 
@@ -2717,17 +2728,42 @@ export class AvengersRushEngine {
 
     this.updatePlayer(dt);
     if (this.bossModel) {
+      const bossSlot = this.activeSpecialBoss ?? this.stage;
       if (this.practiceAutoSpar) {
         this.updateBoss(dt);
       } else {
-        // Keep dummy facing player & breathing naturally with procedural skeletal rig!
+        // Keep dummy facing player & breathing naturally — and animate one-click signature attacks!
         const dx = this.playerX - this.bossX;
         const dz = this.playerZ - this.bossZ;
         this.bossYaw = Math.atan2(dx, dz);
         this.bossModel.root.position.set(this.bossX, 0, this.bossZ);
         this.bossModel.root.rotation.y = this.bossYaw;
-        this.animateCharacterIdle(this.bossModel, this.simTime, 1.0, true);
+        if (this.bossTelegraphTimer > 0) {
+          this.animateCharacterCombat(
+            this.bossModel,
+            false,
+            this.bossAnimCycle,
+            this.bossTelegraphTimer,
+            false,
+            false,
+            dt,
+            {
+              attackDuration: this.bossAnimDuration,
+              comboStep: 1,
+              actionKind: this.bossActionKind,
+              isBoss: true,
+              slotId: bossSlot,
+            }
+          );
+          this.bossTelegraphTimer -= dt;
+          if (this.bossTelegraphTimer <= 0) {
+            this.bossActionKind = 'none';
+          }
+        } else {
+          this.animateCharacterIdle(this.bossModel, this.simTime, 1.0, true, bossSlot);
+        }
       }
+      this.updateBossAmbientFx(bossSlot, dt);
     }
     this.updateProjectiles(dt);
     this.updateHazards(dt);
@@ -2901,11 +2937,31 @@ export class AvengersRushEngine {
     this.bossZ = clamped.z;
     if (moving) this.bossAnimCycle += dt * 7;
 
+    const bossSlot = this.activeSpecialBoss ?? this.stage;
     this.bossModel.root.position.set(this.bossX, 0, this.bossZ);
     this.bossModel.root.rotation.y = this.bossYaw;
-    this.animateCharacterCombat(this.bossModel, moving, this.bossAnimCycle, this.bossTelegraphTimer, false, false, dt);
+    this.animateCharacterCombat(
+      this.bossModel,
+      moving,
+      this.bossAnimCycle,
+      this.bossTelegraphTimer,
+      false,
+      false,
+      dt,
+      {
+        attackDuration: this.bossAnimDuration,
+        comboStep: 1,
+        actionKind: this.bossTelegraphTimer > 0 ? this.bossActionKind : 'none',
+        isBoss: true,
+        slotId: bossSlot,
+      }
+    );
 
-    if (this.bossTelegraphTimer > 0) this.bossTelegraphTimer -= dt;
+    if (this.bossTelegraphTimer > 0) {
+      this.bossTelegraphTimer -= dt;
+      if (this.bossTelegraphTimer <= 0) this.bossActionKind = 'none';
+    }
+    this.updateBossAmbientFx(bossSlot, dt);
 
     // Boss attack timers scaled by aggression
     const agg = this.config.enemyAggression;
@@ -2920,74 +2976,16 @@ export class AvengersRushEngine {
           : this.activeSpecialBoss === 'surtur'
             ? 1.9
             : this.stage === 'thanos'
-              ? 2.2
+              ? 2.25
               : this.stage === 'doom'
-                ? 1.85
+                ? 1.95
                 : 2.1;
-      const ndx = dx / Math.max(0.01, dist);
-      const ndz = dz / Math.max(0.01, dist);
-
-      if (this.activeSpecialBoss === 'gojira') {
-        // Atomic Breath triple-beam volley!
-        [-0.14, 0, 0.14].forEach((s) => {
-          const a = Math.atan2(ndz, ndx) + s;
-          this.spawnProjectile(this.bossX, 2.5, this.bossZ, Math.cos(a) * 20, Math.sin(a) * 20, 0.65, 24, 1.8, 'enemy', 0x38bdf8, false, false);
-        });
-      } else if (this.activeSpecialBoss === 'hela') {
-        [-0.22, 0, 0.22].forEach((s) => {
-          const a = Math.atan2(ndz, ndx) + s;
-          this.spawnProjectile(this.bossX, 1.6, this.bossZ, Math.cos(a) * 18, Math.sin(a) * 18, 0.45, 20, 1.7, 'enemy', 0x10b981, false, false);
-        });
-      } else if (this.activeSpecialBoss === 'surtur') {
-        this.spawnHazard(tx, tz, 4.8, 0.9, 32, 0xf97316, 'circle', 'player');
-        this.bossTelegraphTimer = 0.65;
-      } else if (this.stage === 'loki') {
-        this.spawnProjectile(this.bossX + ndx, 1.5, this.bossZ + ndz, ndx * 16, ndz * 16, 0.55, 22, 1.8, 'enemy', 0x10b981, false, false);
-      } else if (this.stage === 'ultron') {
-        [-0.25, 0, 0.25].forEach((s) => {
-          const a = Math.atan2(ndz, ndx) + s;
-          this.spawnProjectile(this.bossX, 1.6, this.bossZ, Math.cos(a) * 18, Math.sin(a) * 18, 0.5, 19, 1.6, 'enemy', 0xef4444, false, false);
-        });
-      } else if (this.stage === 'thanos') {
-        this.spawnHazard(tx, tz, 4.4, 0.95, 34, 0xa855f7, 'circle', 'both');
-        this.bossTelegraphTimer = 0.65;
-      } else {
-        // Doom fires emerald arcane bolts & occasionally casts ground traps
-        this.spawnProjectile(this.bossX + ndx, 1.8, this.bossZ + ndz, ndx * 19, ndz * 19, 0.65, 26, 1.8, 'enemy', 0x22c55e, false, false);
-        this.bossTelegraphTimer = 0.55;
-      }
+      this.executeBossAttack(false, tx, tz, false);
     }
 
     if (this.bossSpecialTimer <= 0) {
       this.bossSpecialTimer = this.activeSpecialBoss === 'surtur' ? 4.2 : this.stage === 'thanos' ? 5.2 : this.stage === 'doom' ? 4.8 : 6.4;
-      this.bossTelegraphTimer = 0.85;
-      if (this.activeSpecialBoss === 'gojira') {
-        this.spawnHazard(this.bossX, this.bossZ, 12.5, 1.1, 34, 0x38bdf8, 'ring', 'player');
-      } else if (this.activeSpecialBoss === 'hela') {
-        this.spawnHazard(tx, tz, 4.5, 0.9, 25, 0x10b981, 'circle', 'player');
-      } else if (this.activeSpecialBoss === 'surtur') {
-        this.spawnHazard(this.bossX, this.bossZ, 14.0, 1.15, 38, 0xf97316, 'ring', 'player');
-      } else if (this.stage === 'loki') {
-        this.spawnHazard(tx, tz, 4.2, 0.9, 24, 0x10b981, 'circle', 'player');
-      } else if (this.stage === 'ultron') {
-        this.spawnHazard(this.bossX, this.bossZ, 8.2, 1.05, 28, 0xef4444, 'ring', 'player');
-      } else if (this.stage === 'thanos') {
-        this.spawnHazard(this.bossX, this.bossZ, 11.5, 1.15, 36, 0xc084fc, 'ring', 'player');
-        this.spawnHazard(tx + 2.5, tz - 1.5, 3.6, 1.0, 18, 0xec4899, 'vortex', 'player', 2.4);
-      } else {
-        // Doom special scales with Multiverse Instability & Adaptive Countermeasure
-        const rad = 4.2 + this.config.multiverseInstability * 1.4;
-        if (this.doomAdaptation === 'dodge_trap') {
-          const profile = buildCombatProfile(this.telemetry);
-          const offX = profile.dominantDodgeDir === 'left' ? -3.5 : profile.dominantDodgeDir === 'right' ? 3.5 : 0;
-          const offZ = profile.dominantDodgeDir === 'forward' ? -3.5 : profile.dominantDodgeDir === 'back' ? 3.5 : 0;
-          this.spawnHazard(this.playerX + offX, this.playerZ + offZ, rad, 0.95, 32, 0x22c55e, 'circle', 'player');
-        } else if (this.doomAdaptation === 'area_denial') {
-          this.spawnHazard(this.bossX, this.bossZ, 9.5, 1.1, 30, 0x22c55e, 'ring', 'both');
-        } else {
-          this.spawnHazard(tx, tz, rad, 1.0, 28, 0x4ade80, 'circle', 'both');
-        }
-      }
+      this.executeBossAttack(true, tx, tz, false);
     }
 
     if (!this.activeSpecialBoss && this.stage === 'loki' && this.bossTeleportTimer <= 0) {
@@ -2998,6 +2996,247 @@ export class AvengersRushEngine {
       this.bossZ = Math.sin(a) * 9.5 - 2;
       this.audio.portalOpen();
       this.spawnLokiIllusions();
+    }
+  }
+
+  private updateBossAmbientFx(bossSlot: StageId | SpecialBossId, dt: number): void {
+    if (!this.bossModel) return;
+    if (bossSlot !== 'thanos' && bossSlot !== 'doom' && bossSlot !== 'surtur') return;
+    this.bossAmbientFxTimer -= dt;
+    if (this.bossAmbientFxTimer > 0) return;
+    this.bossAmbientFxTimer = this.bossTelegraphTimer > 0 ? 0.08 : 0.22;
+
+    const fx = Math.sin(this.bossYaw);
+    const fz = Math.cos(this.bossYaw);
+    const rx = -fz;
+    const rz = fx;
+
+    if (bossSlot === 'thanos') {
+      const gx = this.bossX + fx * 0.72 - rx * 0.75;
+      const gz = this.bossZ + fz * 0.72 - rz * 0.75;
+      const color = this.bossActionKind === 'gauntlet_mind' ? 0xfbbf24 : 0xa855f7;
+      this.vfx.spawnBurst(gx, 1.95, gz, color, 2, 1.8, 0.42, -1.2);
+    } else if (bossSlot === 'doom') {
+      const lx = this.bossX + fx * 0.62 - rx * 0.72;
+      const lz = this.bossZ + fz * 0.62 - rz * 0.72;
+      const rxh = this.bossX + fx * 0.62 + rx * 0.72;
+      const rzh = this.bossZ + fz * 0.62 + rz * 0.72;
+      this.vfx.spawnBurst(lx, 1.85, lz, 0x05090e, 2, 1.6, 0.52, -0.8);
+      this.vfx.spawnBurst(rxh, 1.85, rzh, 0x22c55e, 2, 1.8, 0.42, -1.0);
+    } else if (bossSlot === 'surtur') {
+      this.vfx.spawnBurst(this.bossX + fx * 0.4, 2.8, this.bossZ + fz * 0.4, 0xf97316, 2, 2.4, 0.48, -1.6);
+    }
+  }
+
+  private executeBossAttack(isSpecial: boolean, tx: number, tz: number, showBanner: boolean): void {
+    const dx = tx - this.bossX;
+    const dz = tz - this.bossZ;
+    const dist = Math.max(0.01, Math.hypot(dx, dz));
+    const ndx = dx / dist;
+    const ndz = dz / dist;
+    // Right-hand basis vector perpendicular to facing direction (character's left = -right)
+    const rightX = -ndz;
+    const rightZ = ndx;
+    this.bossYaw = Math.atan2(dx, dz);
+    this.bossAttackIndex = (this.bossAttackIndex + 1) % 2;
+
+    if (this.activeSpecialBoss === 'gojira') {
+      this.bossActionKind = 'roar';
+      this.bossAnimDuration = isSpecial ? 1.1 : 0.85;
+      this.bossTelegraphTimer = this.bossAnimDuration;
+      if (isSpecial) {
+        this.audio.heavyHit();
+        this.shakeStrength = Math.max(this.shakeStrength, 0.45);
+        this.vfx.spawnShockwave(this.bossX, this.bossZ, 0x38bdf8, 1.2, 13, 0.7);
+        this.spawnHazard(this.bossX, this.bossZ, 12.5, 1.1, 34, 0x38bdf8, 'ring', 'player');
+        if (showBanner) this.showBanner('Godzilla — Seismic Atomic Roar!', 'warn', 2.0);
+      } else {
+        this.audio.unibeam();
+        _v1.set(this.bossX + ndx * 1.1, 2.75, this.bossZ + ndz * 1.1);
+        _v2.set(tx, 1.2, tz);
+        this.vfx.spawnBeam(_v1, _v2, 0x38bdf8, 0.65, 0.42);
+        this.vfx.spawnBeam(_v1, _v2, 0xe0f2fe, 0.28, 0.34);
+        [-0.14, 0, 0.14].forEach((s) => {
+          const a = Math.atan2(ndz, ndx) + s;
+          this.spawnProjectile(this.bossX + ndx, 2.5, this.bossZ + ndz, Math.cos(a) * 20, Math.sin(a) * 20, 0.65, 24, 1.8, 'enemy', 0x38bdf8, false, false);
+        });
+        if (showBanner) this.showBanner('Godzilla — Atomic Breath!', 'warn', 2.0);
+      }
+      return;
+    }
+
+    if (this.activeSpecialBoss === 'hela') {
+      this.bossActionKind = 'sword_sweep';
+      this.bossAnimDuration = isSpecial ? 0.95 : 0.72;
+      this.bossTelegraphTimer = this.bossAnimDuration;
+      if (isSpecial) {
+        this.vfx.spawnBurst(this.bossX, 1.5, this.bossZ, 0x10b981, 18, 8, 0.9, 8);
+        this.spawnHazard(tx, tz, 4.5, 0.9, 25, 0x10b981, 'circle', 'player');
+        if (showBanner) this.showBanner('Hela — Necrosword Spire!', 'warn', 2.0);
+      } else {
+        [-0.22, 0, 0.22].forEach((s) => {
+          const a = Math.atan2(ndz, ndx) + s;
+          this.spawnProjectile(this.bossX + ndx * 0.8, 1.6, this.bossZ + ndz * 0.8, Math.cos(a) * 18, Math.sin(a) * 18, 0.45, 20, 1.7, 'enemy', 0x10b981, false, false);
+        });
+        if (showBanner) this.showBanner('Hela — Nightsword Volley!', 'warn', 2.0);
+      }
+      return;
+    }
+
+    if (this.activeSpecialBoss === 'surtur') {
+      this.bossActionKind = isSpecial ? 'roar' : 'sword_sweep';
+      this.bossAnimDuration = isSpecial ? 1.1 : 0.85;
+      this.bossTelegraphTimer = this.bossAnimDuration;
+      this.audio.heavyHit();
+      this.shakeStrength = Math.max(this.shakeStrength, 0.42);
+      if (isSpecial) {
+        this.vfx.spawnShockwave(this.bossX, this.bossZ, 0xf97316, 1.4, 14, 0.75);
+        this.vfx.spawnBurst(this.bossX, 2.2, this.bossZ, 0xfb923c, 24, 10, 1.1, 10);
+        this.spawnHazard(this.bossX, this.bossZ, 14.0, 1.15, 38, 0xf97316, 'ring', 'player');
+        if (showBanner) this.showBanner('Surtur — Twilight Apocalypse!', 'warn', 2.0);
+      } else {
+        this.vfx.spawnBurst(this.bossX + ndx * 1.4, 2.0, this.bossZ + ndz * 1.4, 0xf97316, 16, 9, 0.95, 10);
+        this.spawnHazard(tx, tz, 4.8, 0.9, 32, 0xf97316, 'circle', 'player');
+        if (showBanner) this.showBanner('Surtur — Twilight Sword Slam!', 'warn', 2.0);
+      }
+      return;
+    }
+
+    if (this.stage === 'loki') {
+      this.bossActionKind = isSpecial ? 'doom_summon' : 'secondary';
+      this.bossAnimDuration = isSpecial ? 0.9 : 0.65;
+      this.bossTelegraphTimer = this.bossAnimDuration;
+      if (isSpecial) {
+        this.spawnHazard(tx, tz, 4.2, 0.9, 24, 0x10b981, 'circle', 'player');
+        if (showBanner) this.showBanner('Loki — Emerald Trap!', 'warn', 2.0);
+      } else {
+        this.spawnProjectile(this.bossX + ndx, 1.5, this.bossZ + ndz, ndx * 16, ndz * 16, 0.55, 22, 1.8, 'enemy', 0x10b981, false, false);
+        if (showBanner) this.showBanner('Loki — Scepter Bolt!', 'warn', 2.0);
+      }
+      return;
+    }
+
+    if (this.stage === 'ultron') {
+      this.bossActionKind = isSpecial ? 'telegraph' : 'secondary';
+      this.bossAnimDuration = isSpecial ? 0.9 : 0.68;
+      this.bossTelegraphTimer = this.bossAnimDuration;
+      if (isSpecial) {
+        this.vfx.spawnShockwave(this.bossX, this.bossZ, 0xef4444, 0.9, 8.6, 0.55);
+        this.spawnHazard(this.bossX, this.bossZ, 8.2, 1.05, 28, 0xef4444, 'ring', 'player');
+        if (showBanner) this.showBanner('Ultron — Repulsor Pulse!', 'warn', 2.0);
+      } else {
+        [-0.25, 0, 0.25].forEach((s) => {
+          const a = Math.atan2(ndz, ndx) + s;
+          this.spawnProjectile(this.bossX, 1.6, this.bossZ, Math.cos(a) * 18, Math.sin(a) * 18, 0.5, 19, 1.6, 'enemy', 0xef4444, false, false);
+        });
+        if (showBanner) this.showBanner('Ultron — Tri-Beam Barrage!', 'warn', 2.0);
+      }
+      return;
+    }
+
+    if (this.stage === 'thanos') {
+      // Thanos alternates between Power Stone (violet ground slam & vortex) and Mind Stone (golden gauntlet beam)!
+      const gauntletX = this.bossX + ndx * 0.9 - rightX * 0.82;
+      const gauntletZ = this.bossZ + ndz * 0.9 - rightZ * 0.82;
+      if (isSpecial) {
+        this.bossActionKind = 'gauntlet_power';
+        this.bossAnimDuration = 1.05;
+        this.bossTelegraphTimer = 1.05;
+        this.audio.heavyHit();
+        this.shakeStrength = Math.max(this.shakeStrength, 0.48);
+        _v1.set(gauntletX, 0.25, gauntletZ);
+        _v2.set(gauntletX, 9.5, gauntletZ);
+        this.vfx.spawnBeam(_v1, _v2, 0xa855f7, 0.72, 0.52);
+        this.vfx.spawnBeam(_v1, _v2, 0xf0abfc, 0.3, 0.4);
+        this.vfx.spawnShockwave(this.bossX, this.bossZ, 0xc084fc, 0.8, 11.8, 0.68);
+        this.vfx.spawnBurst(gauntletX, 1.8, gauntletZ, 0xa855f7, 26, 10, 1.15, 10);
+        this.spawnHazard(this.bossX, this.bossZ, 11.5, 1.15, 36, 0xc084fc, 'ring', 'player');
+        this.spawnHazard(tx + 2.5, tz - 1.5, 3.6, 1.0, 18, 0xec4899, 'vortex', 'player', 2.4);
+        if (showBanner) this.showBanner('Thanos — Power Stone Surge & Reality Vortex!', 'warn', 2.2);
+      } else if (this.bossAttackIndex === 0) {
+        // Power Stone Slam!
+        this.bossActionKind = 'gauntlet_power';
+        this.bossAnimDuration = 0.9;
+        this.bossTelegraphTimer = 0.9;
+        this.audio.heavyHit();
+        this.shakeStrength = Math.max(this.shakeStrength, 0.34);
+        this.vfx.spawnBurst(gauntletX, 2.0, gauntletZ, 0xa855f7, 20, 8.5, 1.05, 8);
+        this.vfx.spawnShockwave(gauntletX, gauntletZ, 0x9333ea, 0.4, 5.2, 0.48);
+        this.spawnHazard(tx, tz, 4.4, 0.95, 34, 0xa855f7, 'circle', 'both');
+        if (showBanner) this.showBanner('Thanos — Power Stone Slam!', 'warn', 2.0);
+      } else {
+        // Mind Stone Beam from the left gauntlet!
+        this.bossActionKind = 'gauntlet_mind';
+        this.bossAnimDuration = 0.88;
+        this.bossTelegraphTimer = 0.88;
+        this.audio.unibeam();
+        _v1.set(gauntletX, 1.95, gauntletZ);
+        _v2.set(tx, 1.3, tz);
+        this.vfx.spawnBeam(_v1, _v2, 0xfbbf24, 0.46, 0.45);
+        this.vfx.spawnBeam(_v1, _v2, 0xfffbeb, 0.2, 0.36);
+        this.vfx.spawnBurst(gauntletX, 1.95, gauntletZ, 0xfde047, 16, 6.5, 0.9, 2);
+        this.vfx.spawnShockwave(tx, tz, 0xfbbf24, 0.4, 3.8, 0.4);
+        this.spawnProjectile(gauntletX, 1.95, gauntletZ, ndx * 21, ndz * 21, 0.55, 24, 1.4, 'enemy', 0xfbbf24, false, false);
+        if (showBanner) this.showBanner('Thanos — Mind Stone Beam!', 'warn', 2.0);
+      }
+      return;
+    }
+
+    // Doctor Doom: Black & Green Latverian Sorcery!
+    const lHandX = this.bossX + ndx * 0.7 - rightX * 0.78;
+    const lHandZ = this.bossZ + ndz * 0.7 - rightZ * 0.78;
+    const rHandX = this.bossX + ndx * 0.7 + rightX * 0.78;
+    const rHandZ = this.bossZ + ndz * 0.7 + rightZ * 0.78;
+
+    if (isSpecial) {
+      // Levitating Dark Rift Eruption: black shadow cores + emerald lightning pillars
+      this.bossActionKind = 'doom_summon';
+      this.bossAnimDuration = 1.08;
+      this.bossTelegraphTimer = 1.08;
+      this.audio.portalOpen();
+      this.shakeStrength = Math.max(this.shakeStrength, 0.4);
+      const rad = 4.2 + this.config.multiverseInstability * 1.4;
+      _v1.set(tx, 0.1, tz);
+      _v2.set(tx, 10.5, tz);
+      this.vfx.spawnBeam(_v1, _v2, 0x22c55e, 0.62, 0.55);
+      this.vfx.spawnShockwave(tx, tz, 0x4ade80, 0.6, rad + 1.4, 0.62);
+      this.vfx.spawnBurst(this.bossX, 2.3, this.bossZ, 0x05090e, 18, 7.5, 1.25, 4);
+      this.vfx.spawnBurst(this.bossX, 2.3, this.bossZ, 0x22c55e, 20, 8.5, 1.0, 5);
+      this.vfx.spawnBurst(tx, 0.6, tz, 0x05090e, 16, 7.0, 1.15, 6);
+      this.vfx.spawnBurst(tx, 0.9, tz, 0x4ade80, 16, 7.5, 0.95, 7);
+
+      if (this.doomAdaptation === 'dodge_trap') {
+        const profile = buildCombatProfile(this.telemetry);
+        const offX = profile.dominantDodgeDir === 'left' ? -3.5 : profile.dominantDodgeDir === 'right' ? 3.5 : 0;
+        const offZ = profile.dominantDodgeDir === 'forward' ? -3.5 : profile.dominantDodgeDir === 'back' ? 3.5 : 0;
+        this.spawnHazard(this.playerX + offX, this.playerZ + offZ, rad, 0.95, 32, 0x0f2e18, 'circle', 'player');
+      } else if (this.doomAdaptation === 'area_denial') {
+        this.spawnHazard(this.bossX, this.bossZ, 9.5, 1.1, 30, 0x22c55e, 'ring', 'both');
+      } else {
+        this.spawnHazard(tx, tz, rad, 1.0, 28, 0x0b2615, 'circle', 'both');
+      }
+      if (showBanner) this.showBanner('Doctor Doom — Black & Green Rift Eruption!', 'warn', 2.2);
+    } else {
+      // Sweeping Dual-Hand Black & Emerald Arcane Cast!
+      this.bossActionKind = 'doom_magic';
+      this.bossAnimDuration = 0.86;
+      this.bossTelegraphTimer = 0.86;
+      this.audio.thunderStrike();
+      _v1.set(lHandX, 1.9, lHandZ);
+      _v2.set(tx, 1.25, tz);
+      this.vfx.spawnBeam(_v1, _v2, 0x22c55e, 0.34, 0.38);
+      _v1.set(rHandX, 1.9, rHandZ);
+      this.vfx.spawnBeam(_v1, _v2, 0x4ade80, 0.24, 0.32);
+      // Black shadow burst + emerald fire burst directly from Doom's palms
+      this.vfx.spawnBurst(lHandX, 1.9, lHandZ, 0x05090e, 12, 5.5, 1.2, 2);
+      this.vfx.spawnBurst(rHandX, 1.9, rHandZ, 0x22c55e, 12, 6.2, 0.95, 2);
+      // Center obsidian dark-magic orb flanked by emerald arcane bolts
+      this.spawnProjectile(this.bossX + ndx * 0.9, 1.85, this.bossZ + ndz * 0.9, ndx * 18.5, ndz * 18.5, 0.72, 26, 1.8, 'enemy', 0x05090e, false, false);
+      [-0.22, 0.22].forEach((s) => {
+        const a = Math.atan2(ndz, ndx) + s;
+        this.spawnProjectile(this.bossX + ndx * 0.9, 1.85, this.bossZ + ndz * 0.9, Math.cos(a) * 20, Math.sin(a) * 20, 0.44, 18, 1.7, 'enemy', 0x22c55e, false, false);
+      });
+      if (showBanner) this.showBanner('Doctor Doom — Black & Green Arcane Volley!', 'warn', 2.0);
     }
   }
 
@@ -3421,7 +3660,8 @@ export class AvengersRushEngine {
     char: ArticulatedCharacter,
     t: number,
     amp = 1,
-    isBoss = false
+    isBoss = false,
+    slotId?: string
   ): void {
     if (char.isCustom) {
       if (char.mixer) char.mixer.update(0.016);
@@ -3439,6 +3679,7 @@ export class AvengersRushEngine {
           blocking: false,
           dodging: false,
           isBoss,
+          slotId,
         },
         Boolean(char.hasRealEmbeddedAnim),
         0.016
@@ -3463,8 +3704,9 @@ export class AvengersRushEngine {
     meta?: {
       attackDuration: number;
       comboStep: number;
-      actionKind: 'none' | 'primary' | 'secondary' | 'special' | 'dodge' | 'block' | 'telegraph';
+      actionKind: ProceduralActionKind;
       isBoss?: boolean;
+      slotId?: string;
     }
   ): void {
     if (char.isCustom) {
@@ -3489,6 +3731,7 @@ export class AvengersRushEngine {
           blocking,
           dodging,
           isBoss: meta?.isBoss ?? false,
+          slotId: meta?.slotId,
         },
         Boolean(char.hasRealEmbeddedAnim),
         dt

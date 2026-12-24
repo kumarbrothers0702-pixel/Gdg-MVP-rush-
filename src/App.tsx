@@ -205,6 +205,8 @@ export default function App() {
           }
           onRunCombo={() => engineRef.current?.runPracticeCombo()}
           onTriggerSpecial={() => engineRef.current?.triggerPracticeSpecial()}
+          onTriggerBossAttack={() => engineRef.current?.triggerPracticeBossAttack(false)}
+          onTriggerBossSpecial={() => engineRef.current?.triggerPracticeBossAttack(true)}
           onResetCombo={() => engineRef.current?.resetPracticeCombo()}
           onBack={handleBackToTitle}
         />
