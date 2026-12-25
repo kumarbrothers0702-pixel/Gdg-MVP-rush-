@@ -130,4 +130,18 @@ These standalone bonus encounters keep the core 4-stage competition boss rush un
   - **Godzilla / Hela / Surtur** keep their dedicated legacy special event arenas unchanged.
 - **Zero-404 Procedural Assets:** Every arena uses 100% procedural Three.js geometry and `CanvasTexture` PBR maps with matched lighting moods, horizon fog, sky domes (`camera.far = 1200`), and per-frame animations.
 
+---
 
+## 10. Interactive 3D Views, Real Weapons, Vector-Aimed Hero Combos & Combo View
+
+- **Interactive 3D Title & Select Hero Views:** Both the opening **Tower Siege** title screen and the **Avengers Selection Hangar** support full `OrbitControls` (drag to rotate, scroll to zoom) with gentle auto-rotation that yields immediately on drag.
+- **Character-Matched Backdrops in `Character aesthetic`:** Viewing any hero, villain, or special boss places them inside their matching 3D arena (Avengers Hangar for heroes, Avengers Compound for Loki, Ultron Citadel Core for Ultron, Cosmic Fracture for Thanos, Castle Doom Courtyard for Doctor Doom, and dedicated special backdrops for Godzilla/Hela/Surtur).
+- **Real Weapon Models (`public/models/weapons/`):**
+  - **Captain America** carries `captain_shield.glb` mounted to his left forearm with world-scale compensation.
+  - **King Thor (`thor_alt.glb`)** swaps his built-in weapon mesh for `stormbreaker.glb` in his right hand.
+- **Hulkbuster Alt Skin & Updated Thanos:** Added `ironman_alt.glb` (**Hulkbuster**) and updated `thanos.glb` with full Draco + WebP + SpecGloss texture fidelity.
+- **Vector-Aimed Arm, Elbow, Hand & Leg Combos:**
+  - **Iron Man:** Hover stance with thruster boot puffs; 3-click combo shoots repulsor blasts directly from live hand bone positions (**Right Hand** → **Left Hand with right elbow bent back** → **Dual-Hand Blast**).
+  - **Captain America:** 3-click shield lunge, right cross, and shield slam with leg lunges and knee bends; **Double-click `LMB` / `RMB`** (or Practice **`Throw Shield`**) boomerangs his spinning shield to the villain and back into his hand.
+  - **Thor / King Thor:** 3-click cleave, backhand slash, and overhead thunder slam with leg lunges; **Double-click `LMB` / `RMB`** (or Practice **`Throw Stormbreaker` / `Throw Hammer`**) boomerangs his spinning weapon out and back.
+- **Practice `Combo View`:** Zooms the camera onto the active hero with free orbit dragging so you can inspect every arm, elbow, hand, and leg pose up close while testing combos or throws.

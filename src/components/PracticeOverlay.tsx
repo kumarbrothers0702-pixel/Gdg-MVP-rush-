@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  Camera,
   ChevronDown,
   ChevronUp,
   Play,
@@ -28,7 +29,9 @@ interface PracticeOverlayProps {
   onSelectHero: (heroId: HeroId, variant?: ModelVariant) => void;
   onSelectTarget: (targetSlot: StageId | SpecialBossId) => void;
   onToggleAutoSpar: () => void;
+  onToggleComboView: () => void;
   onRunCombo: () => void;
+  onTriggerThrow: () => void;
   onTriggerSpecial: () => void;
   onTriggerBossAttack: () => void;
   onTriggerBossSpecial: () => void;
@@ -65,7 +68,9 @@ export function PracticeOverlay({
   onSelectHero,
   onSelectTarget,
   onToggleAutoSpar,
+  onToggleComboView,
   onRunCombo,
+  onTriggerThrow,
   onTriggerSpecial,
   onTriggerBossAttack,
   onTriggerBossSpecial,
@@ -80,6 +85,13 @@ export function PracticeOverlay({
   const targetName = getSlotDisplayName(snap.practiceTargetSlot);
   const hasAltSkin =
     snap.selectedHero === 'thor' || snap.customAltSlots.includes(snap.selectedHero);
+  const canThrowWeapon = snap.selectedHero === 'captain' || snap.selectedHero === 'thor';
+  const throwLabel =
+    snap.selectedHero === 'captain'
+      ? 'Throw Shield'
+      : snap.practiceHeroVariant === 'alt'
+        ? 'Throw Stormbreaker'
+        : 'Throw Hammer';
   const showComboCard = snap.comboCount > 0 || snap.comboHistory.length > 0;
 
   return (
@@ -107,6 +119,18 @@ export function PracticeOverlay({
         </div>
 
         <div className="pointer-events-auto flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onToggleComboView}
+            className={`flex items-center gap-1.5 rounded-md border px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+              snap.practiceComboView
+                ? 'border-sky-400 bg-sky-500/20 text-sky-100'
+                : 'border-slate-600/80 bg-[rgba(10,14,22,0.88)] text-slate-200 hover:border-slate-400 hover:text-white'
+            }`}
+          >
+            <Camera className="h-3.5 w-3.5" />
+            Combo View: {snap.practiceComboView ? 'On' : 'Off'}
+          </button>
           <button
             type="button"
             onClick={onToggleAutoSpar}
@@ -257,6 +281,16 @@ export function PracticeOverlay({
                   <Play className="h-3.5 w-3.5" />
                   Run 3-Hit Combo
                 </button>
+                {canThrowWeapon && (
+                  <button
+                    type="button"
+                    onClick={onTriggerThrow}
+                    className="flex items-center gap-1.5 rounded border border-amber-400/80 bg-amber-500/15 px-3.5 py-1.5 text-xs font-semibold text-amber-100 transition-colors hover:bg-amber-500/25 whitespace-nowrap"
+                  >
+                    <Swords className="h-3.5 w-3.5" />
+                    {throwLabel}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={onTriggerSpecial}
@@ -292,7 +326,9 @@ export function PracticeOverlay({
               </div>
 
               <span className="text-[11px] text-slate-400">
-                WASD move · Mouse aim · LMB 3-hit combo · RMB secondary/block · Space dodge · Q special
+                WASD move · Mouse aim · LMB 3-hit combo ·{' '}
+                {canThrowWeapon ? 'Double-click LMB / RMB throw · ' : 'RMB secondary · '}
+                {snap.practiceComboView ? 'Drag to orbit · ' : ''}Space dodge · Q special
               </span>
             </div>
           </div>

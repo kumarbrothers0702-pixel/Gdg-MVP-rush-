@@ -300,6 +300,7 @@ export interface GameUISnapshot {
   practiceTargetSlot: StageId | SpecialBossId;
   practiceAutoSpar: boolean;
   practiceHeroVariant: ModelVariant;
+  practiceComboView: boolean;
   comboCount: number;
   comboStep: number;
   comboDamage: number;

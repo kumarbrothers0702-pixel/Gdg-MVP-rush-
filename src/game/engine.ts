@@ -28,6 +28,8 @@ import { HERO_LIST, HEROES, pickCompanionHero } from './heroes';
 import { checkMatchOutcome, isCompanionAllowed, validateDoomDamage } from './matchState';
 import {
   CustomGLBAsset,
+  WeaponTemplates,
+  attachWeaponsToCharacter,
   buildCustomCharacterRig,
   disposeGLBAsset,
   getSlotDisplayName,
@@ -37,6 +39,7 @@ import {
   isSpecialSlot,
   loadGLBFromFile,
   loadGLBFromUrl,
+  loadWeaponGLB,
 } from './customModels';
 import {
   ArticulatedCharacter,
@@ -69,7 +72,7 @@ import { VFXManager } from './vfx';
 import { VILLAINS } from './villains';
 
 interface Projectile {
-  mesh: THREE.Mesh;
+  mesh: THREE.Object3D;
   x: number;
   y: number;
   z: number;
@@ -85,6 +88,11 @@ interface Projectile {
   isRicochet?: boolean;
   bouncesLeft?: number;
   homing?: boolean;
+  isBoomerang?: boolean;
+  returning?: boolean;
+  hasHitBoss?: boolean;
+  boomerangKind?: 'shield' | 'stormbreaker' | 'hammer';
+  ownsMaterial?: boolean;
 }
 
 interface TelegraphHazard {
@@ -179,6 +187,8 @@ export class AvengersRushEngine {
   // Dedicated Character aesthetic viewer (.glb studio stage with OrbitControls)
   private orbitControls: OrbitControls;
   private viewerGroup = new THREE.Group();
+  private viewerFloorMesh: THREE.Mesh | null = null;
+  private viewerPlinthMesh: THREE.Mesh | null = null;
   private viewerModel: THREE.Group | null = null;
   private viewerMixer: THREE.AnimationMixer | null = null;
   private viewerActions: THREE.AnimationAction[] = [];
@@ -188,6 +198,9 @@ export class AvengersRushEngine {
   private viewerReturnPhase: GamePhase = 'title';
   private customAssets: Partial<Record<CharacterSlotId, CustomGLBAsset>> = {};
   private customAltAssets: Partial<Record<CharacterSlotId, CustomGLBAsset>> = {};
+  private weaponTemplates: WeaponTemplates = { shield: null, stormbreaker: null };
+  private showcaseUserInteracting = false;
+  private showcaseTransitionPending = true;
   private customModelLoading = false;
   private customModelError: string | null = null;
   private viewerTargetSlot: CharacterSlotId = 'ironman';
@@ -230,8 +243,11 @@ export class AvengersRushEngine {
   private playerAnimDuration = 0.24;
   private playerComboStep = 0;
   private playerComboResetTimer = 0;
-  private playerActionKind: 'none' | 'primary' | 'secondary' | 'special' | 'dodge' | 'block' | 'telegraph' = 'none';
+  private playerActionKind: ProceduralActionKind = 'none';
   private playerWalkCycle = 0;
+  private lastLeftClickTime = 0;
+  private ironManThrusterTimer = 0;
+  private hiddenBaseHammerMesh: THREE.Object3D | null = null;
   private cooldowns = { primary: 0, secondary: 0, dodge: 0, special: 0, coop: 0 };
   private hasMovedTutorial = false;
   private hasAttackedTutorial = false;
@@ -241,6 +257,7 @@ export class AvengersRushEngine {
   private practiceTargetSlot: StageId | SpecialBossId = 'loki';
   private practiceAutoSpar = false;
   private practiceHeroVariant: ModelVariant = 'base';
+  private practiceComboView = false;
   private comboCount = 0;
   private comboDamage = 0;
   private comboResetTimer = 0;
@@ -418,19 +435,28 @@ export class AvengersRushEngine {
     });
     this.scene.add(this.showcaseGroup);
 
-    // Setup dedicated studio viewer pedestal & OrbitControls for .glb inspection
+    // Setup dedicated studio viewer pedestal & OrbitControls for Title, Select, Viewer & Combo View
     this.setupViewerStage();
     this.orbitControls = new OrbitControls(this.camera, this.renderer.domElement);
     this.orbitControls.enableDamping = !this.isSoftwareGl;
     this.orbitControls.dampingFactor = 0.06;
     this.orbitControls.enablePan = true;
-    this.orbitControls.minDistance = 1.6;
-    this.orbitControls.maxDistance = 12;
+    this.orbitControls.minDistance = 1.8;
+    this.orbitControls.maxDistance = 36;
     this.orbitControls.maxPolarAngle = Math.PI * 0.495;
-    this.orbitControls.autoRotate = !this.isSoftwareGl && this.viewerAutoRotate;
-    this.orbitControls.autoRotateSpeed = 1.6;
-    this.orbitControls.target.set(0, 1.15, 0);
-    this.orbitControls.enabled = false;
+    this.orbitControls.autoRotate = !this.isSoftwareGl;
+    this.orbitControls.autoRotateSpeed = 0.55;
+    this.orbitControls.target.set(0, 2.2, -3.5);
+    this.orbitControls.enabled = true;
+    this.orbitControls.addEventListener('start', () => {
+      if (this.phase === 'title' || this.phase === 'select') {
+        this.showcaseUserInteracting = true;
+        this.showcaseTransitionPending = false;
+        this.orbitControls.autoRotate = false;
+      }
+    });
+    this.camera.position.set(0, 3.2, 13.6);
+    this.orbitControls.update();
 
     if (!this.isSoftwareGl) {
       this.renderer.compile(this.scene, this.camera);
@@ -445,6 +471,24 @@ export class AvengersRushEngine {
   }
 
   private async loadBundledModels(): Promise<void> {
+    // Load standalone pulled weapon GLBs (Captain America Shield & King Thor Stormbreaker)
+    void Promise.all([
+      loadWeaponGLB('/models/weapons/captain_shield.glb', 0.82, 'shield', !this.isSoftwareGl)
+        .then((grp) => {
+          if (this.disposed) return;
+          this.weaponTemplates.shield = grp;
+          this.attachWeaponsToActiveRigs();
+        })
+        .catch((err) => console.error('Failed to load captain_shield.glb:', err)),
+      loadWeaponGLB('/models/weapons/stormbreaker.glb', 1.28, 'axe', !this.isSoftwareGl)
+        .then((grp) => {
+          if (this.disposed) return;
+          this.weaponTemplates.stormbreaker = grp;
+          this.attachWeaponsToActiveRigs();
+        })
+        .catch((err) => console.error('Failed to load stormbreaker.glb:', err)),
+    ]);
+
     if (BUNDLED_MODELS.length === 0) return;
     await Promise.all(
       BUNDLED_MODELS.map(async (entry) => {
@@ -490,6 +534,12 @@ export class AvengersRushEngine {
         }
       })
     );
+  }
+
+  private attachWeaponsToActiveRigs(): void {
+    HERO_LIST.forEach((id) => attachWeaponsToCharacter(this.showcaseHeroes[id], this.weaponTemplates));
+    if (this.playerModel) attachWeaponsToCharacter(this.playerModel, this.weaponTemplates);
+    if (this.companionModel) attachWeaponsToCharacter(this.companionModel, this.weaponTemplates);
   }
 
   private bindEvents(): void {
@@ -558,14 +608,25 @@ export class AvengersRushEngine {
     this.audio.unlock();
     this.handlePointerMove(e);
     if (this.phase !== 'playing' && this.phase !== 'practice') return;
+    // Allow free 3D camera dragging inside Practice Combo View without accidental combo firing
+    if (this.phase === 'practice' && this.practiceComboView) return;
     if (e.button === 0) {
       this.mouseDownLeft = true;
-      this.tryPlayerPrimary();
+      const now = this.simTime;
+      const isDouble = now - this.lastLeftClickTime > 0.06 && now - this.lastLeftClickTime < 0.34;
+      this.lastLeftClickTime = now;
+      if (isDouble && (this.selectedHero === 'captain' || this.selectedHero === 'thor')) {
+        this.tryPlayerBoomerangThrow();
+      } else {
+        this.tryPlayerPrimary();
+      }
     } else if (e.button === 2) {
       this.mouseDownRight = true;
       this.rightClickTime = this.simTime;
       if (this.selectedHero === 'captain') {
         this.playerBlockHeld = true;
+      } else if (this.selectedHero === 'thor') {
+        this.tryPlayerBoomerangThrow();
       } else {
         this.tryPlayerSecondary();
       }
@@ -592,13 +653,14 @@ export class AvengersRushEngine {
   private setupViewerStage(): void {
     this.viewerGroup.visible = false;
 
-    // Studio floor disc
+    // Studio floor disc (hidden when showing a matching 3D arena backdrop)
     const floor = new THREE.Mesh(
       new THREE.CylinderGeometry(7.2, 7.5, 0.25, 48),
       new THREE.MeshStandardMaterial({ color: 0x161b26, roughness: 0.72, metalness: 0.25 })
     );
     floor.position.y = -0.13;
     floor.receiveShadow = true;
+    this.viewerFloorMesh = floor;
     this.viewerGroup.add(floor);
 
     // Brushed metallic turntable plinth
@@ -608,6 +670,7 @@ export class AvengersRushEngine {
     );
     plinth.position.y = -0.07;
     plinth.receiveShadow = true;
+    this.viewerPlinthMesh = plinth;
     this.viewerGroup.add(plinth);
 
     // Crisp rim accent ring on plinth edge
@@ -642,20 +705,6 @@ export class AvengersRushEngine {
     this.scene.add(this.viewerGroup);
   }
 
-  private applyStudioLighting(): void {
-    this.scene.background = new THREE.Color(0x0f131b);
-    this.scene.fog = new THREE.FogExp2(0x0f131b, 0.032);
-    this.hemiLight.color.setHex(0xdbeafe);
-    this.hemiLight.groundColor.setHex(0x1f2430);
-    this.hemiLight.intensity = 1.15;
-    this.keyLight.color.setHex(0xfff1dc);
-    this.keyLight.intensity = 3.0;
-    this.keyLight.position.set(6, 9, 8);
-    this.rimLight.color.setHex(0x7dd3fc);
-    this.rimLight.intensity = 1.6;
-    this.rimLight.position.set(-7, 6, -7);
-  }
-
   private restoreArenaLighting(): void {
     if (this.currentArena) {
       this.renderer.toneMappingExposure = this.currentArena.exposure;
@@ -685,10 +734,45 @@ export class AvengersRushEngine {
     }
   }
 
+  private applyViewerArenaBackdrop(slotId: CharacterSlotId): void {
+    // Load the character's matching 3D arena inside Character aesthetic!
+    if (isHeroSlot(slotId)) {
+      this.loadArena('hangar', false);
+    } else if (isSpecialSlot(slotId)) {
+      const legacyTheme: ArenaTheme =
+        slotId === 'gojira' ? 'loki' : slotId === 'hela' ? 'thanos' : 'doom';
+      this.loadArena(legacyTheme, true);
+      if (slotId === 'gojira') {
+        this.scene.background = new THREE.Color(0x0b1a2b);
+        this.scene.fog = new THREE.FogExp2(0x0e2238, 0.015);
+        this.rimLight.color.setHex(0x38bdf8);
+      } else if (slotId === 'hela') {
+        this.scene.background = new THREE.Color(0x11241d);
+        this.scene.fog = new THREE.FogExp2(0x152c24, 0.015);
+        this.rimLight.color.setHex(0x10b981);
+      } else {
+        this.scene.background = new THREE.Color(0x2a0c05);
+        this.scene.fog = new THREE.FogExp2(0x3a1106, 0.014);
+        this.rimLight.color.setHex(0xf97316);
+      }
+    } else {
+      this.loadArena(slotId, false);
+    }
+    if (this.currentArena) this.currentArena.group.visible = true;
+    // Keep character textures crisp & vivid while preserving arena atmosphere
+    this.hemiLight.intensity = Math.max(this.hemiLight.intensity, 1.15);
+    this.keyLight.intensity = Math.max(this.keyLight.intensity, 2.75);
+    this.rimLight.intensity = Math.max(this.rimLight.intensity, 1.45);
+    if (this.viewerFloorMesh) this.viewerFloorMesh.visible = false;
+    if (this.viewerPlinthMesh) this.viewerPlinthMesh.visible = false;
+  }
+
   private mountViewerModel(slotId: CharacterSlotId, variant: ModelVariant = 'base'): void {
     this.clearViewerModel();
     this.viewerTargetSlot = slotId;
     this.viewerTargetVariant = variant;
+    this.applyViewerArenaBackdrop(slotId);
+
     const asset =
       variant === 'alt'
         ? this.customAltAssets[slotId] ?? this.customAssets[slotId]
@@ -696,6 +780,7 @@ export class AvengersRushEngine {
 
     if (asset) {
       const rig = buildCustomCharacterRig(asset, this.textures.contactShadow, this.textures.runeRing);
+      attachWeaponsToCharacter(rig, this.weaponTemplates);
       this.viewerModel = rig.root;
       this.viewerGroup.add(this.viewerModel);
 
@@ -752,30 +837,42 @@ export class AvengersRushEngine {
       this.viewerReturnPhase = this.phase === 'playing' || this.phase === 'paused' ? 'select' : this.phase;
     }
     this.phase = 'viewer';
+    this.practiceComboView = false;
     if (isHeroSlot(slotId)) {
       this.selectedHero = slotId;
     }
     this.showcaseGroup.visible = false;
-    if (this.currentArena) this.currentArena.group.visible = false;
     this.vfx.group.visible = false;
     this.clearCombatEntities();
     this.viewerGroup.visible = true;
-    this.applyStudioLighting();
     this.mountViewerModel(slotId, variant);
     this.orbitControls.enabled = true;
+    this.orbitControls.minDistance = 1.6;
+    this.orbitControls.maxDistance = 32;
     this.orbitControls.autoRotate = !this.isSoftwareGl && this.viewerAutoRotate;
+    this.orbitControls.autoRotateSpeed = 1.4;
     this.emitSnapshot(true);
   }
 
   public closeModelViewer(): void {
-    this.orbitControls.enabled = false;
     this.viewerGroup.visible = false;
     this.clearViewerModel();
-    if (this.currentArena) this.currentArena.group.visible = true;
     this.vfx.group.visible = true;
-    this.restoreArenaLighting();
+    const nextPhase = this.viewerReturnPhase === 'viewer' ? 'title' : this.viewerReturnPhase;
+    this.phase = nextPhase;
+    if (nextPhase === 'select') {
+      this.loadArena('hangar', false);
+    } else {
+      this.loadArena('siege', false);
+    }
     this.showcaseGroup.visible = true;
-    this.phase = this.viewerReturnPhase === 'viewer' ? 'title' : this.viewerReturnPhase;
+    this.showcaseUserInteracting = false;
+    this.showcaseTransitionPending = true;
+    this.orbitControls.enabled = true;
+    this.orbitControls.minDistance = 4.0;
+    this.orbitControls.maxDistance = 36;
+    this.orbitControls.autoRotate = !this.isSoftwareGl;
+    this.orbitControls.autoRotateSpeed = 0.5;
     this.emitSnapshot(true);
   }
 
@@ -832,6 +929,7 @@ export class AvengersRushEngine {
     const next = custom
       ? buildCustomCharacterRig(custom, this.textures.contactShadow, this.textures.runeRing)
       : buildHeroModel(heroId, this.textures.contactShadow, this.textures.runeRing);
+    attachWeaponsToCharacter(next, this.weaponTemplates);
     next.root.position.copy(pos);
     next.root.rotation.y = rotY;
     next.root.scale.setScalar(scale);
@@ -842,7 +940,9 @@ export class AvengersRushEngine {
   private createHeroCharacter(heroId: HeroId): ArticulatedCharacter {
     const custom = this.customAssets[heroId];
     if (custom) {
-      return buildCustomCharacterRig(custom, this.textures.contactShadow, this.textures.runeRing);
+      const rig = buildCustomCharacterRig(custom, this.textures.contactShadow, this.textures.runeRing);
+      attachWeaponsToCharacter(rig, this.weaponTemplates);
+      return rig;
     }
     return buildHeroModel(heroId, this.textures.contactShadow, this.textures.runeRing);
   }
@@ -1002,14 +1102,21 @@ export class AvengersRushEngine {
   public openHeroSelect(): void {
     this.audio.unlock();
     if (this.phase === 'viewer') {
-      this.orbitControls.enabled = false;
       this.viewerGroup.visible = false;
       this.clearViewerModel();
       this.vfx.group.visible = true;
     }
     this.phase = 'select';
+    this.practiceComboView = false;
     this.loadArena('hangar');
     this.showcaseGroup.visible = true;
+    this.showcaseUserInteracting = false;
+    this.showcaseTransitionPending = true;
+    this.orbitControls.enabled = true;
+    this.orbitControls.minDistance = 4.0;
+    this.orbitControls.maxDistance = 36;
+    this.orbitControls.autoRotate = !this.isSoftwareGl;
+    this.orbitControls.autoRotateSpeed = 0.5;
     this.clearCombatEntities();
     this.emitSnapshot(true);
   }
@@ -1017,9 +1124,17 @@ export class AvengersRushEngine {
   public returnToTitle(): void {
     this.audio.unlock();
     this.clearCombatEntities();
+    this.practiceComboView = false;
     this.phase = 'title';
     this.loadArena('siege');
     this.showcaseGroup.visible = true;
+    this.showcaseUserInteracting = false;
+    this.showcaseTransitionPending = true;
+    this.orbitControls.enabled = true;
+    this.orbitControls.minDistance = 4.0;
+    this.orbitControls.maxDistance = 36;
+    this.orbitControls.autoRotate = !this.isSoftwareGl;
+    this.orbitControls.autoRotateSpeed = 0.5;
     this.emitSnapshot(true);
   }
 
@@ -1030,7 +1145,9 @@ export class AvengersRushEngine {
         ? this.customAltAssets[heroId] ?? this.customAssets[heroId]
         : this.customAssets[heroId];
     if (asset) {
-      return buildCustomCharacterRig(asset, this.textures.contactShadow, this.textures.runeRing);
+      const rig = buildCustomCharacterRig(asset, this.textures.contactShadow, this.textures.runeRing);
+      attachWeaponsToCharacter(rig, this.weaponTemplates);
+      return rig;
     }
     return buildHeroModel(heroId, this.textures.contactShadow, this.textures.runeRing);
   }
@@ -1094,6 +1211,8 @@ export class AvengersRushEngine {
     this.scene.add(this.bossModel.root);
 
     this.phase = 'practice';
+    this.practiceComboView = false;
+    this.orbitControls.enabled = false;
     this.audio.portalOpen();
     this.showBanner(`Practice Arena — Test combos with ${HEROES[this.selectedHero].name}!`, 'coop', 2.8);
     this.emitSnapshot(true);
@@ -1112,6 +1231,7 @@ export class AvengersRushEngine {
       const px = this.playerX;
       const pz = this.playerZ;
       const yaw = this.playerYaw;
+      this.restoreHeldWeaponVisibility();
       this.scene.remove(this.playerModel.root);
       disposeCharacter(this.playerModel);
       this.playerModel = this.buildPracticeHero(heroId, variant);
@@ -1210,6 +1330,42 @@ export class AvengersRushEngine {
     this.emitSnapshot(true);
   }
 
+  public setPracticeComboView(enabled: boolean): void {
+    this.audio.unlock();
+    this.practiceComboView = enabled;
+    if (this.phase === 'practice') {
+      if (enabled) {
+        this.orbitControls.enabled = true;
+        this.orbitControls.autoRotate = false;
+        this.orbitControls.minDistance = 2.0;
+        this.orbitControls.maxDistance = 18.0;
+        const focusY = this.selectedHero === 'ironman' ? 1.55 : 1.25;
+        this.orbitControls.target.set(this.playerX, focusY, this.playerZ);
+        // Frame hero from crisp front-3/4 angle so hands, elbows, legs & weapon throws shine!
+        const angle = this.playerYaw - 0.55;
+        this.camera.position.set(
+          this.playerX + Math.sin(angle) * 4.8,
+          focusY + 0.95,
+          this.playerZ + Math.cos(angle) * 4.8
+        );
+        this.orbitControls.update();
+      } else {
+        this.orbitControls.enabled = false;
+      }
+    }
+    this.emitSnapshot(true);
+  }
+
+  public triggerPracticeThrow(): void {
+    this.audio.unlock();
+    if (this.phase !== 'practice') return;
+    this.aimPoint.set(this.bossX, 0, this.bossZ);
+    this.playerResource = this.playerMaxResource;
+    this.cooldowns.secondary = 0;
+    this.tryPlayerBoomerangThrow();
+    this.emitSnapshot(true);
+  }
+
   private pushComboMove(label: string): void {
     this.comboHistory = [...this.comboHistory.slice(-4), label];
     this.comboResetTimer = 2.8;
@@ -1224,8 +1380,9 @@ export class AvengersRushEngine {
 
   public startMatch(heroId?: HeroId): void {
     this.audio.unlock();
+    this.orbitControls.enabled = false;
+    this.practiceComboView = false;
     if (this.phase === 'viewer') {
-      this.orbitControls.enabled = false;
       this.viewerGroup.visible = false;
       this.clearViewerModel();
       if (this.currentArena) this.currentArena.group.visible = true;
@@ -1246,8 +1403,16 @@ export class AvengersRushEngine {
   public returnToSelect(): void {
     this.clearCombatEntities();
     this.phase = 'select';
+    this.practiceComboView = false;
     this.loadArena('hangar');
     this.showcaseGroup.visible = true;
+    this.showcaseUserInteracting = false;
+    this.showcaseTransitionPending = true;
+    this.orbitControls.enabled = true;
+    this.orbitControls.minDistance = 4.0;
+    this.orbitControls.maxDistance = 36;
+    this.orbitControls.autoRotate = !this.isSoftwareGl;
+    this.orbitControls.autoRotateSpeed = 0.5;
     this.emitSnapshot(true);
   }
 
@@ -1305,8 +1470,9 @@ export class AvengersRushEngine {
 
   public jumpToStage(stage: StageId): void {
     this.audio.unlock();
+    this.orbitControls.enabled = false;
+    this.practiceComboView = false;
     if (this.phase === 'viewer') {
-      this.orbitControls.enabled = false;
       this.viewerGroup.visible = false;
       this.clearViewerModel();
       if (this.currentArena) this.currentArena.group.visible = true;
@@ -1414,9 +1580,14 @@ export class AvengersRushEngine {
     this.illusions = [];
     this.projectiles.forEach((p) => {
       this.scene.remove(p.mesh);
-      (p.mesh.material as THREE.Material).dispose();
+      if (p.ownsMaterial !== false && (p.mesh as THREE.Mesh).material) {
+        const m = (p.mesh as THREE.Mesh).material;
+        if (Array.isArray(m)) m.forEach((x) => x.dispose());
+        else m.dispose();
+      }
     });
     this.projectiles = [];
+    this.restoreHeldWeaponVisibility();
     this.hazards.forEach((hz) => {
       this.scene.remove(hz.mesh);
       (hz.mesh.material as THREE.Material).dispose();
@@ -1627,20 +1798,175 @@ export class AvengersRushEngine {
     return { dx: dx / len, dz: dz / len };
   }
 
+  private getHandWorldPos(side: 'left' | 'right', out: THREE.Vector3, dx: number, dz: number): THREE.Vector3 {
+    const bone = side === 'left' ? this.playerModel?.leftHandBone : this.playerModel?.rightHandBone;
+    if (bone && this.playerModel) {
+      this.playerModel.root.updateMatrixWorld(true);
+      bone.getWorldPosition(out);
+      out.x += dx * 0.14;
+      out.z += dz * 0.14;
+      return out;
+    }
+    const rightX = -dz;
+    const rightZ = dx;
+    const sideSign = side === 'left' ? -1 : 1;
+    out.set(this.playerX + dx * 0.9 + rightX * 0.34 * sideSign, 1.55, this.playerZ + dz * 0.9 + rightZ * 0.34 * sideSign);
+    return out;
+  }
+
+  private restoreHeldWeaponVisibility(): void {
+    if (this.playerModel?.attachedWeapon) {
+      this.playerModel.attachedWeapon.visible = true;
+    }
+    if (this.hiddenBaseHammerMesh) {
+      this.hiddenBaseHammerMesh.visible = true;
+      this.hiddenBaseHammerMesh = null;
+    }
+  }
+
+  private hasActiveBoomerang(): boolean {
+    return this.projectiles.some((p) => p.isBoomerang && p.owner === 'player');
+  }
+
+  private tryPlayerBoomerangThrow(): void {
+    if (this.hasActiveBoomerang()) return;
+    if (this.selectedHero !== 'captain' && this.selectedHero !== 'thor') return;
+    const hero = HEROES[this.selectedHero];
+    const spec = hero.abilities.secondary;
+    if (this.phase !== 'practice' && (this.cooldowns.secondary > 0 || this.playerResource < spec.resourceCost)) {
+      return;
+    }
+    this.hasAttackedTutorial = true;
+    this.cooldowns.secondary = Math.max(0.75, spec.cooldown * 0.65) * this.config.cooldownMult;
+    this.playerResource = Math.max(0, this.playerResource - Math.min(spec.resourceCost, this.playerResource));
+    this.playerActionKind = 'throw';
+    this.playerAnimDuration = 0.52;
+    this.playerAnimTimer = 0.52;
+
+    const { dx, dz } = this.getAimDir();
+    this.playerYaw = Math.atan2(dx, dz);
+    const dmg = Math.round(spec.damage * this.config.heroDamageMult * 1.15);
+
+    const isKingThor = this.selectedHero === 'thor' && (this.heroTransformed || this.practiceHeroVariant === 'alt');
+    const kind: 'shield' | 'stormbreaker' | 'hammer' =
+      this.selectedHero === 'captain' ? 'shield' : isKingThor ? 'stormbreaker' : 'hammer';
+
+    this.pushComboMove(
+      kind === 'shield' ? 'Shield Throw' : kind === 'stormbreaker' ? 'Stormbreaker Throw' : 'Hammer Throw'
+    );
+    recordAttack(this.telemetry, spec.category, true);
+
+    let projObj: THREE.Object3D;
+    let ownsMaterial = false;
+    if (kind === 'shield' && this.weaponTemplates.shield) {
+      projObj = this.weaponTemplates.shield.clone(true);
+      projObj.rotation.x = Math.PI * 0.5;
+      if (this.playerModel?.attachedWeapon) this.playerModel.attachedWeapon.visible = false;
+      this.audio.shieldThrow();
+    } else if (kind === 'stormbreaker' && this.weaponTemplates.stormbreaker) {
+      projObj = this.weaponTemplates.stormbreaker.clone(true);
+      projObj.rotation.z = Math.PI * 0.5;
+      if (this.playerModel?.attachedWeapon) this.playerModel.attachedWeapon.visible = false;
+      this.audio.thunderStrike();
+    } else {
+      const grp = new THREE.Group();
+      const head = new THREE.Mesh(
+        new THREE.BoxGeometry(0.42, 0.34, 0.62),
+        new THREE.MeshStandardMaterial({ color: kind === 'shield' ? 0xef4444 : 0xcbd5e1, roughness: 0.25, metalness: 0.85 })
+      );
+      const glow = new THREE.Mesh(
+        new THREE.BoxGeometry(0.46, 0.1, 0.64),
+        new THREE.MeshBasicMaterial({ color: kind === 'shield' ? 0x3b82f6 : 0x38bdf8 })
+      );
+      grp.add(head, glow);
+      projObj = grp;
+      ownsMaterial = false;
+      // Temporarily hide base Thor's built-in hammer mesh while thrown!
+      if (this.selectedHero === 'thor' && this.playerModel) {
+        this.playerModel.root.traverse((o) => {
+          if ((o as THREE.Mesh).isMesh && /weapon_0$/i.test(o.name || '') && o.visible) {
+            o.visible = false;
+            this.hiddenBaseHammerMesh = o;
+          }
+        });
+      }
+      if (kind === 'shield' && this.playerModel?.attachedWeapon) {
+        this.playerModel.attachedWeapon.visible = false;
+      }
+      this.audio.thunderStrike();
+    }
+
+    const startX = this.playerX + dx * 0.95;
+    const startZ = this.playerZ + dz * 0.95;
+    projObj.position.set(startX, 1.38, startZ);
+    this.scene.add(projObj);
+
+    this.projectiles.push({
+      mesh: projObj,
+      x: startX,
+      y: 1.38,
+      z: startZ,
+      vx: dx * 26,
+      vz: dz * 26,
+      radius: 0.92,
+      damage: dmg,
+      life: 2.2,
+      owner: 'player',
+      color: kind === 'shield' ? 0x3b82f6 : 0x38bdf8,
+      isCoop: false,
+      isSpecial: true,
+      isRicochet: true,
+      bouncesLeft: 1,
+      isBoomerang: true,
+      returning: false,
+      hasHitBoss: false,
+      boomerangKind: kind,
+      ownsMaterial,
+    });
+
+    this.vfx.spawnBurst(startX, 1.38, startZ, kind === 'shield' ? 0x60a5fa : 0x38bdf8, 10, 6, 0.55, 6);
+  }
+
   private tryPlayerPrimary(): void {
+    // Captain America automatically throws his shield at long range and uses close-combat combos up close
+    if (
+      this.selectedHero === 'captain' &&
+      this.bossModel &&
+      Math.hypot(this.bossX - this.playerX, this.bossZ - this.playerZ) > 5.2 &&
+      !this.hasActiveBoomerang()
+    ) {
+      this.tryPlayerBoomerangThrow();
+      return;
+    }
+
     const hero = HEROES[this.selectedHero];
     const spec = hero.abilities.primary;
     if (this.cooldowns.primary > 0 || this.playerResource < spec.resourceCost) return;
 
-    // Advance 3-hit combo chain: 1 (Jab) -> 2 (Cross/Sweep) -> 3 (Heavy Slam Finisher!)
+    // Advance 3-hit combo chain: 1 -> 2 -> 3
     this.playerComboStep = (this.playerComboStep % 3) + 1;
-    this.playerComboResetTimer = 1.65;
+    this.playerComboResetTimer = 1.85;
     this.playerActionKind = 'primary';
-    this.playerAnimDuration = this.playerComboStep === 3 ? 0.42 : 0.28;
+    this.playerAnimDuration = this.playerComboStep === 3 ? 0.52 : 0.34;
     this.playerAnimTimer = this.playerAnimDuration;
-    this.pushComboMove(
-      this.playerComboStep === 1 ? 'Jab' : this.playerComboStep === 2 ? 'Cross' : 'Finisher'
-    );
+
+    if (this.selectedHero === 'ironman') {
+      this.pushComboMove(
+        this.playerComboStep === 1
+          ? 'Right Hand Repulsor'
+          : this.playerComboStep === 2
+            ? 'Left Hand Repulsor'
+            : 'Dual Repulsor Blast'
+      );
+    } else if (this.selectedHero === 'captain') {
+      this.pushComboMove(
+        this.playerComboStep === 1 ? 'Shield Lunge' : this.playerComboStep === 2 ? 'Right Cross' : 'Shield Slam'
+      );
+    } else {
+      this.pushComboMove(
+        this.playerComboStep === 1 ? 'Cleave' : this.playerComboStep === 2 ? 'Backhand Slash' : 'Thunder Slam'
+      );
+    }
 
     this.hasAttackedTutorial = true;
     this.cooldowns.primary = spec.cooldown * this.config.cooldownMult;
@@ -1649,37 +1975,49 @@ export class AvengersRushEngine {
 
     const { dx, dz } = this.getAimDir();
     this.playerYaw = Math.atan2(dx, dz);
-    const finisherBonus = this.playerComboStep === 3 ? 1.38 : 1.0;
+    const finisherBonus = this.playerComboStep === 3 ? 1.42 : 1.0;
     const dmg = Math.round(spec.damage * this.config.heroDamageMult * finisherBonus);
 
     if (this.selectedHero === 'ironman') {
       this.audio.repulsor();
-      this.spawnProjectile(
-        this.playerX + dx * 0.9,
-        1.35,
-        this.playerZ + dz * 0.9,
-        dx * 28,
-        dz * 28,
-        0.58,
-        dmg,
-        0.95,
-        'player',
-        0x38bdf8,
-        false,
-        false
-      );
-      this.vfx.spawnBurst(this.playerX + dx * 1.1, 1.35, this.playerZ + dz * 1.1, 0x38bdf8, 5, 4, 0.5, 4);
+      const targetPos = _v2.set(this.playerX + dx * 15, 1.45, this.playerZ + dz * 15);
+      if (this.playerComboStep === 1) {
+        const origin = this.getHandWorldPos('right', _v1, dx, dz);
+        this.spawnProjectile(origin.x, origin.y, origin.z, dx * 29, dz * 29, 0.52, dmg, 0.95, 'player', 0x38bdf8, false, false);
+        this.vfx.spawnBurst(origin.x, origin.y, origin.z, 0x38bdf8, 8, 5, 0.55, 4);
+        this.vfx.spawnBeam(origin, targetPos, 0x38bdf8, 0.16, 0.12);
+      } else if (this.playerComboStep === 2) {
+        const origin = this.getHandWorldPos('left', _v1, dx, dz);
+        this.spawnProjectile(origin.x, origin.y, origin.z, dx * 29, dz * 29, 0.56, dmg, 0.95, 'player', 0x7dd3fc, false, false);
+        this.vfx.spawnBurst(origin.x, origin.y, origin.z, 0x7dd3fc, 8, 5, 0.55, 4);
+        this.vfx.spawnBeam(origin, targetPos, 0x7dd3fc, 0.18, 0.12);
+      } else {
+        // Combo 3: BOTH hands fire simultaneous twin repulsor finisher!
+        const rOrigin = this.getHandWorldPos('right', _v1, dx, dz);
+        const lOrigin = this.getHandWorldPos('left', _v3, dx, dz);
+        this.spawnProjectile(rOrigin.x, rOrigin.y, rOrigin.z, dx * 32, dz * 32, 0.68, Math.round(dmg * 0.58), 1.0, 'player', 0x38bdf8, false, true);
+        this.spawnProjectile(lOrigin.x, lOrigin.y, lOrigin.z, dx * 32, dz * 32, 0.68, Math.round(dmg * 0.58), 1.0, 'player', 0xf59e0b, false, true);
+        this.vfx.spawnBeam(rOrigin, targetPos, 0x38bdf8, 0.28, 0.2);
+        this.vfx.spawnBeam(lOrigin, targetPos, 0xfef08a, 0.28, 0.2);
+        this.vfx.spawnBurst(rOrigin.x, rOrigin.y, rOrigin.z, 0x38bdf8, 12, 7, 0.7, 5);
+        this.vfx.spawnBurst(lOrigin.x, lOrigin.y, lOrigin.z, 0xf59e0b, 12, 7, 0.7, 5);
+        this.shakeStrength = Math.max(this.shakeStrength, 0.22);
+      }
     } else if (this.selectedHero === 'captain') {
       this.audio.lightHit();
       this.performMeleeArc(this.playerX, this.playerZ, dx, dz, spec.range, dmg, 0x60a5fa, false, false);
     } else {
       this.audio.hammerSwing();
-      this.playerResource = Math.min(this.playerMaxResource, this.playerResource + 14); // builds Storm Charge!
+      this.playerResource = Math.min(this.playerMaxResource, this.playerResource + 14);
       this.performMeleeArc(this.playerX, this.playerZ, dx, dz, spec.range, dmg, 0xfacc15, false, false);
     }
   }
 
   private tryPlayerSecondary(): void {
+    if (this.selectedHero === 'captain' || this.selectedHero === 'thor') {
+      this.tryPlayerBoomerangThrow();
+      return;
+    }
     const hero = HEROES[this.selectedHero];
     const spec = hero.abilities.secondary;
     if (this.cooldowns.secondary > 0 || this.playerResource < spec.resourceCost) return;
@@ -1690,69 +2028,32 @@ export class AvengersRushEngine {
     this.playerActionKind = 'secondary';
     this.playerAnimDuration = 0.36;
     this.playerAnimTimer = 0.36;
-    this.pushComboMove('Secondary');
+    this.pushComboMove('Triple Repulsor');
     recordAttack(this.telemetry, spec.category, true);
 
     const { dx, dz } = this.getAimDir();
     this.playerYaw = Math.atan2(dx, dz);
     const dmg = Math.round(spec.damage * this.config.heroDamageMult);
 
-    if (this.selectedHero === 'ironman') {
-      this.audio.repulsor();
-      [-0.22, 0, 0.22].forEach((spread) => {
-        const a = Math.atan2(dz, dx) + spread;
-        this.spawnProjectile(
-          this.playerX + Math.cos(a) * 0.9,
-          1.45,
-          this.playerZ + Math.sin(a) * 0.9,
-          Math.cos(a) * 24,
-          Math.sin(a) * 24,
-          0.7,
-          Math.round(dmg * 0.56),
-          1.0,
-          'player',
-          0xf59e0b,
-          false,
-          true
-        );
-      });
-    } else if (this.selectedHero === 'captain') {
-      this.audio.shieldThrow();
+    this.audio.repulsor();
+    const rHand = this.getHandWorldPos('right', _v1, dx, dz);
+    [-0.22, 0, 0.22].forEach((spread) => {
+      const a = Math.atan2(dz, dx) + spread;
       this.spawnProjectile(
-        this.playerX + dx * 0.9,
-        1.25,
-        this.playerZ + dz * 0.9,
-        dx * 25,
-        dz * 25,
-        0.78,
-        dmg,
-        1.2,
+        rHand.x,
+        rHand.y,
+        rHand.z,
+        Math.cos(a) * 24,
+        Math.sin(a) * 24,
+        0.7,
+        Math.round(dmg * 0.56),
+        1.0,
         'player',
-        0xef4444,
-        false,
-        true,
-        true
-      );
-    } else {
-      this.audio.thunderStrike();
-      this.spawnProjectile(
-        this.playerX + dx * 0.9,
-        1.4,
-        this.playerZ + dz * 0.9,
-        dx * 26,
-        dz * 26,
-        0.85,
-        dmg,
-        0.8,
-        'player',
-        0x38bdf8,
+        0xf59e0b,
         false,
         true
       );
-      _v1.set(this.playerX, 1.35, this.playerZ);
-      _v2.set(this.playerX + dx * 10, 1.35, this.playerZ + dz * 10);
-      this.vfx.spawnBeam(_v1, _v2, 0x38bdf8, 0.42, 0.2);
-    }
+    });
   }
 
   private tryPlayerDodge(): void {
@@ -2086,6 +2387,7 @@ export class AvengersRushEngine {
         this.textures.contactShadow,
         this.textures.runeRing
       );
+      attachWeaponsToCharacter(this.playerModel, this.weaponTemplates);
       this.playerModel.root.position.set(px, 0, pz);
       this.playerModel.root.rotation.y = yaw;
       this.scene.add(this.playerModel.root);
@@ -2670,25 +2972,34 @@ export class AvengersRushEngine {
       m.root.rotation.y = isSelected
         ? Math.sin(this.simTime * 0.8) * 0.38
         : -baseAngle * 0.48;
-      this.animateCharacterIdle(m, this.simTime + i * 1.1, isSelected ? 1.2 : 0.6);
+      this.animateCharacterIdle(m, this.simTime + i * 1.1, isSelected ? 1.2 : 0.6, false, id);
     });
 
-    if (inHangar) {
-      // Smoothly frame the selected hero on the glowing cyan A turntable inside the Hangar
-      const camTargetX =
-        this.selectedHero === 'ironman' ? -2.2 : this.selectedHero === 'thor' ? 2.2 : 0;
-      this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, camTargetX, 3.0, dt);
-      this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, 2.85, 3.0, dt);
-      this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, 9.6, 3.0, dt);
-      this.camera.lookAt(camTargetX * 0.42, 1.9, -2.5);
-    } else {
-      // Dramatic Tower Siege opening vista framing the blue A pad, Avengers Tower & mothership beam
-      const camTargetX = Math.sin(this.showcaseTurnAngle) * 1.9;
-      this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, camTargetX, 2.8, dt);
-      this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, 3.2, 2.8, dt);
-      this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, 13.6, 2.8, dt);
-      this.camera.lookAt(0, 2.65, -4.8);
+    // Smooth initial transition into Tower Siege / Hangar, then let OrbitControls drive freely!
+    if (this.showcaseTransitionPending && !this.showcaseUserInteracting) {
+      const tx = inHangar
+        ? this.selectedHero === 'ironman'
+          ? -2.2
+          : this.selectedHero === 'thor'
+            ? 2.2
+            : 0
+        : 0;
+      const ty = inHangar ? 2.85 : 3.2;
+      const tz = inHangar ? 9.6 : 13.6;
+      const lookX = inHangar ? tx * 0.42 : 0;
+      const lookY = inHangar ? 1.9 : 2.65;
+      const lookZ = inHangar ? -2.5 : -4.8;
+      this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, tx, 4.2, dt);
+      this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, ty, 4.2, dt);
+      this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, tz, 4.2, dt);
+      this.orbitControls.target.x = THREE.MathUtils.damp(this.orbitControls.target.x, lookX, 4.2, dt);
+      this.orbitControls.target.y = THREE.MathUtils.damp(this.orbitControls.target.y, lookY, 4.2, dt);
+      this.orbitControls.target.z = THREE.MathUtils.damp(this.orbitControls.target.z, lookZ, 4.2, dt);
+      if (Math.hypot(this.camera.position.x - tx, this.camera.position.z - tz) < 0.12) {
+        this.showcaseTransitionPending = false;
+      }
     }
+    this.orbitControls.update();
   }
 
   private updateIntroCamera(dt: number): void {
@@ -2710,6 +3021,15 @@ export class AvengersRushEngine {
   }
 
   private updateCombatCamera(dt: number): void {
+    if (this.phase === 'practice' && this.practiceComboView) {
+      const focusY = this.selectedHero === 'ironman' ? 1.55 : 1.25;
+      this.orbitControls.target.x = THREE.MathUtils.damp(this.orbitControls.target.x, this.playerX, 8, dt);
+      this.orbitControls.target.y = THREE.MathUtils.damp(this.orbitControls.target.y, focusY, 8, dt);
+      this.orbitControls.target.z = THREE.MathUtils.damp(this.orbitControls.target.z, this.playerZ, 8, dt);
+      this.orbitControls.update();
+      return;
+    }
+
     const midX = this.playerX * 0.65 + this.bossX * 0.35;
     const midZ = this.playerZ * 0.65 + this.bossZ * 0.35;
     const dist = Math.hypot(this.playerX - this.bossX, this.playerZ - this.bossZ);
@@ -2756,7 +3076,7 @@ export class AvengersRushEngine {
         this.playerResource = this.playerMaxResource;
         this.tryPlayerPrimary();
         this.practiceQueuedComboSteps -= 1;
-        this.practiceQueueTimer = this.playerComboStep === 2 ? 0.36 : 0.32;
+        this.practiceQueueTimer = this.playerComboStep === 2 ? 0.44 : 0.40;
       }
     }
 
@@ -2904,8 +3224,17 @@ export class AvengersRushEngine {
           comboStep: this.playerComboStep,
           actionKind: this.playerActionKind,
           isBoss: false,
+          slotId: this.selectedHero,
         }
       );
+      // Subtle Iron Man hovering repulsor boot puffs
+      if (this.selectedHero === 'ironman' && !this.playerModel.hasRealEmbeddedAnim) {
+        this.ironManThrusterTimer -= dt;
+        if (this.ironManThrusterTimer <= 0) {
+          this.ironManThrusterTimer = 0.09;
+          this.vfx.spawnBurst(this.playerX, 0.24, this.playerZ, 0x7dd3fc, 2, 1.5, 0.34, -1.6);
+        }
+      }
     }
   }
 
@@ -3570,14 +3899,73 @@ export class AvengersRushEngine {
       this.companionAttackCd > 0.5 ? 0.2 : 0,
       decision === 'defend',
       this.companionDodgeTimer > 0,
-      dt
+      dt,
+      {
+        attackDuration: 0.28,
+        comboStep: 1,
+        actionKind: 'primary',
+        slotId: this.companionHeroId ?? undefined,
+      }
     );
   }
 
   private updateProjectiles(dt: number): void {
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const p = this.projectiles[i];
+      if (!p) continue;
       p.life -= dt;
+
+      // Boomerang weapon physics (Captain America shield & Thor/King Thor Stormbreaker!)
+      if (p.isBoomerang && p.owner === 'player') {
+        if (p.returning || p.life < 1.35 || Math.hypot(p.x, p.z) > ARENA_RADIUS - 0.5) {
+          p.returning = true;
+          const rx = this.playerX - p.x;
+          const rz = this.playerZ - p.z;
+          const rd = Math.max(0.01, Math.hypot(rx, rz));
+          const retSpeed = 28;
+          p.vx = (rx / rd) * retSpeed;
+          p.vz = (rz / rd) * retSpeed;
+        }
+        p.x += p.vx * dt;
+        p.z += p.vz * dt;
+        p.mesh.position.set(p.x, p.y, p.z);
+        if (p.boomerangKind === 'shield') {
+          p.mesh.rotation.z += dt * 24;
+        } else {
+          p.mesh.rotation.x += dt * 22;
+        }
+        if (Math.random() < 0.45) {
+          this.vfx.spawnBurst(p.x, p.y, p.z, p.color, 1, 2.2, 0.28, -0.5);
+        }
+
+        if (!p.hasHitBoss && Math.hypot(p.x - this.bossX, p.z - this.bossZ) <= p.radius + BOSS_HIT_RADIUS) {
+          p.hasHitBoss = true;
+          this.damageBoss(p.damage, 'player', true, false);
+          if (this.projectiles[i] !== p) return;
+          this.vfx.spawnShockwave(p.x, p.z, p.color, 0.45, 3.6, 0.35);
+          this.vfx.spawnBurst(p.x, p.y, p.z, p.color, 14, 8, 0.65, 6);
+          this.audio.shieldImpact();
+          p.returning = true;
+        }
+
+        // Catch back in hand!
+        if (p.returning && Math.hypot(p.x - this.playerX, p.z - this.playerZ) < 1.35) {
+          this.restoreHeldWeaponVisibility();
+          this.vfx.spawnBurst(this.playerX, 1.35, this.playerZ, p.color, 8, 4.5, 0.45, 2);
+          this.audio.lightHit();
+          this.scene.remove(p.mesh);
+          this.projectiles.splice(i, 1);
+          continue;
+        }
+
+        if (p.life <= -1.0) {
+          this.restoreHeldWeaponVisibility();
+          this.scene.remove(p.mesh);
+          this.projectiles.splice(i, 1);
+        }
+        continue;
+      }
+
       p.x += p.vx * dt;
       p.z += p.vz * dt;
       p.mesh.position.set(p.x, p.y, p.z);
@@ -3588,6 +3976,7 @@ export class AvengersRushEngine {
       if (!remove && p.owner === 'player') {
         if (Math.hypot(p.x - this.bossX, p.z - this.bossZ) <= p.radius + BOSS_HIT_RADIUS) {
           this.damageBoss(p.damage, 'player', p.isSpecial, p.isCoop);
+          if (this.projectiles[i] !== p) return;
           if (p.isRicochet && (p.bouncesLeft ?? 0) > 0 && this.minions.length > 0) {
             const target = this.minions[0];
             const dx = target.x - p.x;
@@ -3622,6 +4011,7 @@ export class AvengersRushEngine {
           for (const n of this.coopNodes) {
             if (n.active && Math.hypot(p.x - n.x, p.z - n.z) <= p.radius + 1.2) {
               this.damageCoopNode(n, p.damage, 'player');
+              if (this.projectiles[i] !== p) return;
               remove = true;
               break;
             }
@@ -3630,6 +4020,7 @@ export class AvengersRushEngine {
       } else if (!remove && p.owner === 'enemy') {
         if (Math.hypot(p.x - this.playerX, p.z - this.playerZ) <= p.radius + PLAYER_HIT_RADIUS) {
           this.damagePlayer(p.damage);
+          if (this.projectiles[i] !== p) return;
           remove = true;
         } else if (
           this.companionModel &&
@@ -3637,13 +4028,18 @@ export class AvengersRushEngine {
           Math.hypot(p.x - this.companionX, p.z - this.companionZ) <= p.radius + COMPANION_HIT_RADIUS
         ) {
           this.damageCompanion(p.damage);
+          if (this.projectiles[i] !== p) return;
           remove = true;
         }
       }
 
       if (remove) {
         this.scene.remove(p.mesh);
-        (p.mesh.material as THREE.Material).dispose();
+        if (p.ownsMaterial !== false && (p.mesh as THREE.Mesh).material) {
+          const mat = (p.mesh as THREE.Mesh).material;
+          if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
+          else mat.dispose();
+        }
         this.projectiles.splice(i, 1);
       }
     }
@@ -3652,6 +4048,7 @@ export class AvengersRushEngine {
   private updateHazards(dt: number): void {
     for (let i = this.hazards.length - 1; i >= 0; i--) {
       const h = this.hazards[i];
+      if (!h) continue;
       h.elapsed += dt;
       const mat = h.mesh.material as THREE.MeshBasicMaterial;
 
@@ -3672,9 +4069,11 @@ export class AvengersRushEngine {
           };
           if (h.targetTag !== 'companion' && checkHit(this.playerX, this.playerZ)) {
             this.damagePlayer(h.damage);
+            if (this.hazards[i] !== h) return;
           }
           if (h.targetTag !== 'player' && this.companionModel && checkHit(this.companionX, this.companionZ)) {
             this.damageCompanion(h.damage);
+            if (this.hazards[i] !== h) return;
           }
         }
       } else {
@@ -3714,6 +4113,7 @@ export class AvengersRushEngine {
           dodging: false,
           isBoss,
           slotId,
+          inArena: false,
         },
         Boolean(char.hasRealEmbeddedAnim),
         0.016
@@ -3766,6 +4166,7 @@ export class AvengersRushEngine {
           dodging,
           isBoss: meta?.isBoss ?? false,
           slotId: meta?.slotId,
+          inArena: true,
         },
         Boolean(char.hasRealEmbeddedAnim),
         dt
@@ -3960,6 +4361,7 @@ export class AvengersRushEngine {
       practiceTargetSlot: this.practiceTargetSlot,
       practiceAutoSpar: this.practiceAutoSpar,
       practiceHeroVariant: this.practiceHeroVariant,
+      practiceComboView: this.practiceComboView,
       comboCount: this.comboCount,
       comboStep: this.playerComboStep,
       comboDamage: Math.round(this.comboDamage),
@@ -4021,6 +4423,7 @@ export class AvengersRushEngine {
     });
     this.customAssets = {};
     this.customAltAssets = {};
+    this.weaponTemplates = { shield: null, stormbreaker: null };
     HERO_LIST.forEach((id) => disposeCharacter(this.showcaseHeroes[id]));
     if (this.currentArena) disposeArena(this.currentArena);
     this.vfx.dispose();

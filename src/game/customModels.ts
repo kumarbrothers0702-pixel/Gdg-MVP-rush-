@@ -47,6 +47,8 @@ export function getSlotVariantLabel(slotId: CharacterSlotId, variant: ModelVaria
     return 'Base Skin';
   }
   switch (slotId) {
+    case 'ironman':
+      return 'Hulkbuster';
     case 'thor':
       return 'King Thor';
     case 'loki':
@@ -389,6 +391,28 @@ export function buildCustomCharacterRig(
   // Bind universal skeleton bones for live procedural idle, stride, and combo motions
   const proceduralRig = bindProceduralRig(cloned);
 
+  // Locate exact hand bones for firing Iron Man repulsors and attaching real weapon GLBs
+  let leftHandBone: THREE.Object3D | undefined;
+  let rightHandBone: THREE.Object3D | undefined;
+  cloned.traverse((obj) => {
+    const n = obj.name || '';
+    if (!leftHandBone && /^(mixamorig.*lefthand|hand_l)(_\d+)?$/i.test(n)) {
+      leftHandBone = obj;
+    }
+    if (!rightHandBone && /^(mixamorig.*righthand|hand_r)(_\d+)?$/i.test(n)) {
+      rightHandBone = obj;
+    }
+  });
+
+  // On King Thor (thor_alt), hide the built-in weapon mesh so the pulled Stormbreaker GLB replaces it
+  if (asset.slotId === 'thor' && asset.variant === 'alt') {
+    cloned.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh && /weapon_0$/i.test(obj.name || '')) {
+        obj.visible = false;
+      }
+    });
+  }
+
   // Subtle floor ring sized to match heroes vs bosses vs kaiju/Surtur for spatial readability
   const isBoss = asset.kind !== 'hero';
   const ringSize =
@@ -478,7 +502,205 @@ export function buildCustomCharacterRig(
     proceduralRig,
     hasRealEmbeddedAnim,
     isCustom: true,
+    leftHandBone,
+    rightHandBone,
+    slotId: asset.slotId,
+    variant: asset.variant,
   };
+}
+
+export interface WeaponTemplates {
+  shield: THREE.Group | null;
+  stormbreaker: THREE.Group | null;
+}
+
+/**
+ * Loads a standalone weapon .glb (shield or Stormbreaker) using the shared Draco loader,
+ * normalizing its size to targetSize and centering it cleanly for hand attachment & spinning throws.
+ */
+export function loadWeaponGLB(
+  url: string,
+  targetSize: number,
+  mode: 'shield' | 'axe',
+  enableShadows = true
+): Promise<THREE.Group> {
+  const loader = new GLTFLoader();
+  loader.setDRACOLoader(getSharedDracoLoader());
+  registerSpecGlossFallback(loader);
+
+  return new Promise((resolve, reject) => {
+    loader.load(
+      url,
+      (gltf) => {
+        try {
+          const source = gltf.scene;
+          const wrapper = new THREE.Group();
+          wrapper.add(source);
+
+          source.traverse((child) => {
+            if ((child as THREE.Mesh).isMesh) {
+              const mesh = child as THREE.Mesh;
+              mesh.castShadow = enableShadows;
+              mesh.receiveShadow = enableShadows;
+              const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+              mats.forEach((mat) => {
+                if (mat && 'envMapIntensity' in mat) {
+                  (mat as THREE.MeshStandardMaterial).envMapIntensity = 1.25;
+                }
+              });
+            }
+          });
+
+          wrapper.updateMatrixWorld(true);
+          const rawBox = new THREE.Box3().setFromObject(source);
+          const rawSize = new THREE.Vector3();
+          rawBox.getSize(rawSize);
+          const maxDim = Math.max(rawSize.x, rawSize.y, rawSize.z);
+          const scale = maxDim > 0.0001 ? targetSize / maxDim : 1;
+          source.scale.multiplyScalar(scale);
+
+          wrapper.updateMatrixWorld(true);
+          const scaledBox = new THREE.Box3().setFromObject(source);
+          const center = new THREE.Vector3();
+          scaledBox.getCenter(center);
+
+          if (mode === 'shield') {
+            // Center shield disc squarely at (0,0,0) with face normal on +Z
+            source.position.sub(center);
+          } else {
+            // Center Stormbreaker shaft horizontally and place grip near (0,0,0) with axe head along +Y
+            source.position.x -= center.x;
+            source.position.z -= center.z;
+            source.position.y -= scaledBox.min.y + (scaledBox.max.y - scaledBox.min.y) * 0.34;
+          }
+
+          resolve(wrapper);
+        } catch (err) {
+          reject(err);
+        }
+      },
+      undefined,
+      (err) => reject(err)
+    );
+  });
+}
+
+function getWorldScaleInverse(obj: THREE.Object3D): THREE.Vector3 {
+  const ws = new THREE.Vector3(1, 1, 1);
+  obj.updateWorldMatrix(true, false);
+  obj.getWorldScale(ws);
+  return new THREE.Vector3(
+    ws.x > 0.0001 ? 1 / ws.x : 1,
+    ws.y > 0.0001 ? 1 / ws.y : 1,
+    ws.z > 0.0001 ? 1 / ws.z : 1
+  );
+}
+
+/**
+ * Attaches Captain America's shield GLB to his left forearm/hand or King Thor's
+ * Stormbreaker GLB to his right hand. Safe to call multiple times (idempotent).
+ */
+export function attachWeaponsToCharacter(
+  char: ArticulatedCharacter,
+  weapons: WeaponTemplates
+): void {
+  if (!char.isCustom || char.attachedWeapon) return;
+  const slot = char.slotId;
+
+  if (slot === 'captain' && weapons.shield) {
+    let mount: THREE.Object3D | undefined;
+    char.root.traverse((obj) => {
+      if (!mount && /^(lowerarm_l|mixamorig.*leftforearm)(_\d+)?$/i.test(obj.name || '')) {
+        mount = obj;
+      }
+    });
+    mount = mount ?? char.leftHandBone;
+    if (!mount) return;
+
+    const prevRootRot = char.root.rotation.y;
+    const prevRootPos = char.root.position.clone();
+    char.root.position.set(0, 0, 0);
+    char.root.rotation.set(0, 0, 0);
+    char.root.updateMatrixWorld(true);
+
+    const holder = new THREE.Group();
+    holder.name = 'attached_captain_shield';
+    const shieldClone = weapons.shield.clone(true);
+    holder.add(shieldClone);
+
+    // Compute world-space basis relative to mount so shield always sits flush outside the left forearm
+    const mountWorldQuat = new THREE.Quaternion();
+    mount.getWorldQuaternion(mountWorldQuat);
+    const invMount = mountWorldQuat.clone().invert();
+    const invScale = getWorldScaleInverse(mount);
+
+    // Orient shield face normal outward along left-forward diagonal (-X, 0.1, +Z) in character space
+    const targetNormal = new THREE.Vector3(-0.78, 0.08, 0.62).normalize();
+    const shieldWorldQuat = new THREE.Quaternion().setFromUnitVectors(
+      new THREE.Vector3(0, 0, 1),
+      targetNormal
+    );
+    holder.quaternion.copy(invMount).multiply(shieldWorldQuat);
+    holder.scale.copy(invScale);
+
+    // Offset slightly outward from forearm center toward wrist
+    const offsetWorld = new THREE.Vector3(-0.14, -0.02, 0.08);
+    if (char.leftHandBone) {
+      const mPos = new THREE.Vector3();
+      const hPos = new THREE.Vector3();
+      mount.getWorldPosition(mPos);
+      char.leftHandBone.getWorldPosition(hPos);
+      const mid = mPos.lerp(hPos, 0.62);
+      mid.add(offsetWorld);
+      holder.position.copy(mount.worldToLocal(mid));
+    } else {
+      holder.position.set(0, 0.15, 0.08).multiply(invScale);
+    }
+
+    mount.add(holder);
+    char.attachedWeapon = holder;
+
+    char.root.position.copy(prevRootPos);
+    char.root.rotation.y = prevRootRot;
+    char.root.updateMatrixWorld(true);
+  } else if (slot === 'thor' && char.variant === 'alt' && weapons.stormbreaker) {
+    // Ensure built-in King Thor weapon mesh is hidden
+    char.root.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh && /weapon_0$/i.test(obj.name || '')) {
+        obj.visible = false;
+      }
+    });
+
+    const mount = char.rightHandBone;
+    if (!mount) return;
+
+    const prevRootRot = char.root.rotation.y;
+    const prevRootPos = char.root.position.clone();
+    char.root.position.set(0, 0, 0);
+    char.root.rotation.set(0, 0, 0);
+    char.root.updateMatrixWorld(true);
+
+    const holder = new THREE.Group();
+    holder.name = 'attached_stormbreaker';
+    const axeClone = weapons.stormbreaker.clone(true);
+    holder.add(axeClone);
+
+    const mountWorldQuat = new THREE.Quaternion();
+    mount.getWorldQuaternion(mountWorldQuat);
+    const invMount = mountWorldQuat.clone().invert();
+    const invScale = getWorldScaleInverse(mount);
+
+    // Point Stormbreaker handle forward-up in character space, blade facing outward
+    const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(Math.PI * 0.44, 0.25, -0.18, 'YXZ'));
+    holder.quaternion.copy(invMount).multiply(q);
+    holder.scale.copy(invScale);
+    mount.add(holder);
+    char.attachedWeapon = holder;
+
+    char.root.position.copy(prevRootPos);
+    char.root.rotation.y = prevRootRot;
+    char.root.updateMatrixWorld(true);
+  }
 }
 
 export const buildCustomHeroRig = buildCustomCharacterRig;

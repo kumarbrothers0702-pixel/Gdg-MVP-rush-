@@ -84,9 +84,15 @@ Chronological record of all code changes, model organization, GitHub push/pull s
     - Updated `src/game/arenas.ts` to scale all 4 combat arenas (`Compound`/Loki, `Ultron`, `Cosmic`/Thanos, `Doom`) by **`2.02×`** so their `9.85`-radius decks match `ARENA_RADIUS = 19.5` flush at `y = 0`, attach exact sky domes per arena, and preserve legacy arenas for `gojira`, `hela`, and `surtur`.
     - Updated `src/game/engine.ts` (`camera.far = 1200`, `loadArena(theme, useLegacy)`, `restoreArenaLighting()` with exact `toneMappingExposure` + `keyPosition`, per-frame `currentArena.update()`, Title → **Tower Siege**, Select Hero → **Hangar** with smooth camera glide, Back → **Tower Siege**, dynamic room swapping inside **Practice**).
 
+12. **Interactive 3D Views, Arena Backdrops, Real Weapons, Vector-Aimed Hero Combos & Practice Combo View**
+    - Enabled `OrbitControls` on Title (**Tower Siege**) and Select Hero (**Hangar**) with gentle auto-rotate that yields when dragged, and replaced the dark `Character aesthetic` studio floor with each character's matching 3D arena backdrop via `applyViewerArenaBackdrop(slotId)`.
+    - Integrated newly pulled `.glb` models: `public/models/heroes/ironman_alt.glb` (**Hulkbuster**), updated `public/models/villains/thanos.glb` (3.0 MB), `public/models/weapons/captain_shield.glb`, and `public/models/weapons/stormbreaker.glb` (loaded via `loadWeaponGLB` and attached with world-scale compensation via `attachWeaponsToCharacter`).
+    - Upgraded `src/game/proceduralRig.ts` with `aimBoneDir` (`setFromUnitVectors`) for true T-pose (Mixamo) and A-pose (Unreal/Fortnite) arm, elbow, hand, thigh, and knee animation: **Iron Man** hover stance + thruster puffs + 1-2-3 hand-origin repulsor combo (`Right → Left w/ elbow recoil → Dual`), **Captain America** shield combo + lunges + spinning shield boomerang throw, **Thor / King Thor** Stormbreaker/hammer combo + lunges + spinning boomerang throw.
+    - Added **Practice `Combo View`** toggle and **`Throw Shield` / `Throw Stormbreaker` / `Throw Hammer`** quick-test button in `src/components/PracticeOverlay.tsx` (wired in `src/App.tsx`).
+
 ---
 
-## 2. Current `public/models/` File Map (13 Active `.glb` Models)
+## 2. Current `public/models/` File Map (16 Active `.glb` Models)
 
 ```text
 public/models/
@@ -94,19 +100,23 @@ public/models/
 ├── heroes/
 │   ├── captain.glb          (1.3 MB — Draco + WebP)
 │   ├── ironman.glb          (4.7 MB — Draco + WebP)
+│   ├── ironman_alt.glb      (2.3 MB — Hulkbuster, 50 animations)
 │   ├── thor.glb             (2.9 MB — Unworthy Thor, Draco + WebP)
 │   └── thor_alt.glb         (2.9 MB — King Thor mid-fight power-up, Draco + WebP)
 ├── villains/
 │   ├── doom.glb             (3.9 MB — Draco + WebP)
 │   ├── loki.glb             (4.9 MB — 50 animations)
 │   ├── loki_alt.glb         (261 KB — Magic Supremacy 50% HP surge, Draco + WebP)
-│   ├── thanos.glb           (3.1 MB — 1 anim, Draco + WebP + SpecGloss fallback)
+│   ├── thanos.glb           (3.0 MB — updated pull, Draco + WebP + SpecGloss fallback)
 │   ├── ultron.glb           (4.4 MB — 50 animations)
 │   └── ultron_alt.glb       (7.3 MB — Upgraded Pack 50% HP surge, Draco + WebP)
-└── special/
-    ├── gojira.glb           (1.5 MB — Godzilla, 1 anim, Draco + WebP)
-    ├── hela.glb             (1.4 MB — Hela, Ragnarok Phase 1)
-    └── surtur.glb           (572 KB — Surtur, Ragnarok Phase 2)
+├── special/
+│   ├── gojira.glb           (1.5 MB — Godzilla, 1 anim, Draco + WebP)
+│   ├── hela.glb             (1.4 MB — Hela, Ragnarok Phase 1)
+│   └── surtur.glb           (572 KB — Surtur, Ragnarok Phase 2)
+└── weapons/
+    ├── captain_shield.glb   (381 KB — Captain America's shield, mounted + boomerang throw)
+    └── stormbreaker.glb     (712 KB — King Thor's Stormbreaker, mounted + boomerang throw)
 ```
 
 ---
@@ -116,7 +126,6 @@ public/models/
 Dropping any of these into the corresponding folder will automatically unlock its alt-skin preview button and 50% HP mid-fight swap on next build/restart:
 - `public/models/villains/thanos_alt.glb` (second Thanos skin!)
 - `public/models/villains/doom_alt.glb` (second Doctor Doom skin)
-- `public/models/heroes/ironman_alt.glb` (upgraded Iron Man armor)
 - `public/models/heroes/captain_alt.glb` (upgraded Captain America suit)
 
 ---

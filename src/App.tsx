@@ -203,7 +203,11 @@ export default function App() {
           onToggleAutoSpar={() =>
             engineRef.current?.setPracticeAutoSpar(!snap.practiceAutoSpar)
           }
+          onToggleComboView={() =>
+            engineRef.current?.setPracticeComboView(!snap.practiceComboView)
+          }
           onRunCombo={() => engineRef.current?.runPracticeCombo()}
+          onTriggerThrow={() => engineRef.current?.triggerPracticeThrow()}
           onTriggerSpecial={() => engineRef.current?.triggerPracticeSpecial()}
           onTriggerBossAttack={() => engineRef.current?.triggerPracticeBossAttack(false)}
           onTriggerBossSpecial={() => engineRef.current?.triggerPracticeBossAttack(true)}

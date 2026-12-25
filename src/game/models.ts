@@ -22,6 +22,11 @@ export interface ArticulatedCharacter {
   proceduralRig?: ProceduralRig;
   hasRealEmbeddedAnim?: boolean;
   isCustom?: boolean;
+  leftHandBone?: THREE.Object3D;
+  rightHandBone?: THREE.Object3D;
+  attachedWeapon?: THREE.Object3D;
+  slotId?: string;
+  variant?: 'base' | 'alt';
 }
 
 function makeMat(
