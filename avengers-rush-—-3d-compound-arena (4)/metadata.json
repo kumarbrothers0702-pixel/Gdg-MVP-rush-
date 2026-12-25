@@ -1,0 +1,6 @@
+{
+  "name": "Avengers Rush — 3D Compound Arena",
+  "description": "Interactive 3D ruined Avengers Compound arena stage with all four cropped multiverse arena plates and the three standing heroes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
