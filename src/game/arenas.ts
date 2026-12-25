@@ -1,27 +1,328 @@
 import * as THREE from 'three';
+import { buildAvengersCompoundArena } from './arenas3d/buildArena';
+import { buildCosmicFractureArena } from './arenas3d/buildCosmicArena';
+import { buildCastleDoomArena } from './arenas3d/buildDoomArena';
+import { buildHeroSelectionHangar } from './arenas3d/buildHangarArena';
+import { buildTowerSiegeArena } from './arenas3d/buildTowerSiegeArena';
+import { buildUltronCitadelArena } from './arenas3d/buildUltronArena';
+import { createStormyDoomSkyTexture } from './arenas3d/doomPalaceTextures';
+import { createCosmicSkyTexture } from './arenas3d/extraArenaTextures';
+import { createHangarSunsetSkyTexture } from './arenas3d/hangarTextures';
+import { createSunsetSkyTexture } from './arenas3d/textures';
+import { createSiegeSunsetSkyTexture } from './arenas3d/towerSiegeTextures';
 import { ARENA_RADIUS } from './config';
 import { ArenaTextureSet } from './textures';
 import { StageId } from './types';
 
+export type ArenaTheme = StageId | 'siege' | 'hangar';
+
 export interface BuiltArena {
+  theme: ArenaTheme;
+  isDetailed3D: boolean;
   group: THREE.Group;
   skyColor: number;
   fogColor: number;
   fogDensity: number;
+  exposure: number;
   keyColor: number;
   keyIntensity: number;
+  keyPosition: [number, number, number];
   hemiSky: number;
   hemiGround: number;
   hemiIntensity: number;
   rimColor: number;
+  rimIntensity: number;
+  effectMult: number;
+  ringEmissive: number;
   animatedProps: { obj: THREE.Object3D; speed: number; type: 'spin' | 'bob' | 'rift' }[];
+  update?: (elapsed: number, delta: number, effectMult: number, ringMult: number) => void;
+  dispose?: () => void;
 }
 
-export function buildArena(stage: StageId, textures: ArenaTextureSet): BuiltArena {
+/**
+ * Exact scale factor expanding the imported 9.85-radius circular combat deck
+ * to fit Avengers Rush's wide ARENA_RADIUS (19.5) playable circumference flush at y = 0.
+ */
+const COMBAT_ARENA_SCALE = 2.02;
+
+function attachSkyDome(
+  parent: THREE.Group,
+  tex: THREE.CanvasTexture,
+  rotationY: number,
+  radius = 340,
+  tint = 0xffffff
+): { dispose: () => void } {
+  const geo = new THREE.SphereGeometry(radius, 32, 24);
+  const mat = new THREE.MeshBasicMaterial({
+    map: tex,
+    color: tint,
+    side: THREE.BackSide,
+    depthWrite: false,
+    fog: false,
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.rotation.y = rotationY;
+  mesh.renderOrder = -10;
+  parent.add(mesh);
+  return {
+    dispose: () => {
+      tex.dispose();
+      geo.dispose();
+      mat.dispose();
+    },
+  };
+}
+
+function addArenaBoundaryRing(parent: THREE.Group, colorHex: number): { dispose: () => void } {
+  const geo = new THREE.RingGeometry(ARENA_RADIUS - 0.14, ARENA_RADIUS + 0.28, 72);
+  geo.rotateX(-Math.PI / 2);
+  const mat = new THREE.MeshBasicMaterial({
+    color: colorHex,
+    transparent: true,
+    opacity: 0.42,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+  const ring = new THREE.Mesh(geo, mat);
+  ring.position.y = 0.03;
+  ring.renderOrder = 2;
+  parent.add(ring);
+  return {
+    dispose: () => {
+      geo.dispose();
+      mat.dispose();
+    },
+  };
+}
+
+export function buildArena(
+  theme: ArenaTheme,
+  textures: ArenaTextureSet,
+  options?: { maxAnisotropy?: number; useLegacy?: boolean }
+): BuiltArena {
+  const maxAnisotropy = options?.maxAnisotropy ?? 4;
+  const useLegacy = options?.useLegacy ?? false;
+
+  if (!useLegacy && theme === 'siege') {
+    const group = new THREE.Group();
+    const built = buildTowerSiegeArena(maxAnisotropy);
+    group.add(built.group);
+    const sky = attachSkyDome(group, createSiegeSunsetSkyTexture(), Math.PI * 0.3, 340);
+    return {
+      theme,
+      isDetailed3D: true,
+      group,
+      skyColor: 0x453b4a,
+      fogColor: 0x453b4a,
+      fogDensity: 0.0068,
+      exposure: 1.18,
+      keyColor: 0xffba75,
+      keyIntensity: 2.95,
+      keyPosition: [18, 14, -26],
+      hemiSky: 0x8e88b0,
+      hemiGround: 0x4a3126,
+      hemiIntensity: 1.12,
+      rimColor: 0x6ec6ff,
+      rimIntensity: 1.45,
+      effectMult: 1.0,
+      ringEmissive: 2.3,
+      animatedProps: [],
+      update: (elapsed, delta, effectMult, ringMult) =>
+        built.update(elapsed, delta, effectMult, ringMult),
+      dispose: () => {
+        built.dispose();
+        sky.dispose();
+      },
+    };
+  }
+
+  if (!useLegacy && theme === 'hangar') {
+    const group = new THREE.Group();
+    const built = buildHeroSelectionHangar(maxAnisotropy);
+    group.add(built.group);
+    const sky = attachSkyDome(group, createHangarSunsetSkyTexture(), Math.PI * 0.49, 260);
+    return {
+      theme,
+      isDetailed3D: true,
+      group,
+      skyColor: 0x202636,
+      fogColor: 0x202636,
+      fogDensity: 0.0072,
+      exposure: 1.18,
+      keyColor: 0xffba78,
+      keyIntensity: 2.6,
+      keyPosition: [10, 10, -24],
+      hemiSky: 0x7cb0e0,
+      hemiGround: 0x3b2c26,
+      hemiIntensity: 1.05,
+      rimColor: 0x76d6ff,
+      rimIntensity: 1.5,
+      effectMult: 1.0,
+      ringEmissive: 2.0,
+      animatedProps: [],
+      update: (elapsed, delta, effectMult, ringMult) =>
+        built.update(elapsed, delta, effectMult, ringMult),
+      dispose: () => {
+        built.dispose();
+        sky.dispose();
+      },
+    };
+  }
+
+  if (!useLegacy && theme === 'loki') {
+    const group = new THREE.Group();
+    const built = buildAvengersCompoundArena(maxAnisotropy);
+    built.group.scale.setScalar(COMBAT_ARENA_SCALE);
+    group.add(built.group);
+    const sky = attachSkyDome(group, createSunsetSkyTexture(), Math.PI * 0.16, 420);
+    const rim = addArenaBoundaryRing(group, 0x10b981);
+    return {
+      theme,
+      isDetailed3D: true,
+      group,
+      skyColor: 0x4b4242,
+      fogColor: 0x4b4242,
+      fogDensity: 0.0062,
+      exposure: 1.12,
+      keyColor: 0xffb36b,
+      keyIntensity: 2.95,
+      keyPosition: [22, 16, -24],
+      hemiSky: 0x7c8ea8,
+      hemiGround: 0x4e3526,
+      hemiIntensity: 1.05,
+      rimColor: 0xffc785,
+      rimIntensity: 1.35,
+      effectMult: 1.0,
+      ringEmissive: 1.9,
+      animatedProps: [],
+      update: (elapsed, delta, effectMult, ringMult) =>
+        built.update(elapsed, delta, effectMult, ringMult),
+      dispose: () => {
+        built.dispose();
+        sky.dispose();
+        rim.dispose();
+      },
+    };
+  }
+
+  if (!useLegacy && theme === 'ultron') {
+    const group = new THREE.Group();
+    const built = buildUltronCitadelArena(maxAnisotropy);
+    built.group.scale.setScalar(COMBAT_ARENA_SCALE);
+    group.add(built.group);
+    const rim = addArenaBoundaryRing(group, 0xef4444);
+    return {
+      theme,
+      isDetailed3D: true,
+      group,
+      skyColor: 0x101319,
+      fogColor: 0x101319,
+      fogDensity: 0.0072,
+      exposure: 1.15,
+      keyColor: 0xd0e2ff,
+      keyIntensity: 1.9,
+      keyPosition: [14, 18, 10],
+      hemiSky: 0x4b6285,
+      hemiGround: 0x3b1218,
+      hemiIntensity: 0.95,
+      rimColor: 0xff3b46,
+      rimIntensity: 1.75,
+      effectMult: 1.0,
+      ringEmissive: 2.2,
+      animatedProps: [],
+      update: (elapsed, delta, effectMult, ringMult) =>
+        built.update(elapsed, delta, effectMult, ringMult),
+      dispose: () => {
+        built.dispose();
+        rim.dispose();
+      },
+    };
+  }
+
+  if (!useLegacy && theme === 'thanos') {
+    const group = new THREE.Group();
+    const built = buildCosmicFractureArena(maxAnisotropy);
+    built.group.scale.setScalar(COMBAT_ARENA_SCALE);
+    group.add(built.group);
+    const sky = attachSkyDome(group, createCosmicSkyTexture(), Math.PI * 0.04, 420);
+    const rim = addArenaBoundaryRing(group, 0xa855f7);
+    return {
+      theme,
+      isDetailed3D: true,
+      group,
+      skyColor: 0x261538,
+      fogColor: 0x261538,
+      fogDensity: 0.0046,
+      exposure: 1.15,
+      keyColor: 0xffd092,
+      keyIntensity: 2.6,
+      keyPosition: [18, 18, -22],
+      hemiSky: 0x9c6ad6,
+      hemiGround: 0x452b3f,
+      hemiIntensity: 1.12,
+      rimColor: 0xdf9cff,
+      rimIntensity: 1.55,
+      effectMult: 1.0,
+      ringEmissive: 2.0,
+      animatedProps: [],
+      update: (elapsed, delta, effectMult, ringMult) =>
+        built.update(elapsed, delta, effectMult, ringMult),
+      dispose: () => {
+        built.dispose();
+        sky.dispose();
+        rim.dispose();
+      },
+    };
+  }
+
+  if (!useLegacy && theme === 'doom') {
+    const group = new THREE.Group();
+    const built = buildCastleDoomArena(maxAnisotropy);
+    built.group.scale.setScalar(COMBAT_ARENA_SCALE);
+    group.add(built.group);
+    const sky = attachSkyDome(group, createStormyDoomSkyTexture(), 0, 420);
+    const rim = addArenaBoundaryRing(group, 0x22c55e);
+    return {
+      theme,
+      isDetailed3D: true,
+      group,
+      skyColor: 0x162d26,
+      fogColor: 0x162d26,
+      fogDensity: 0.006,
+      exposure: 1.16,
+      keyColor: 0x9cf0bf,
+      keyIntensity: 2.1,
+      keyPosition: [18, 22, -26],
+      hemiSky: 0x4b8770,
+      hemiGround: 0x182b24,
+      hemiIntensity: 1.08,
+      rimColor: 0x5eff96,
+      rimIntensity: 1.45,
+      effectMult: 1.0,
+      ringEmissive: 2.0,
+      animatedProps: [],
+      update: (elapsed, delta, effectMult, ringMult) =>
+        built.update(elapsed, delta, effectMult, ringMult),
+      dispose: () => {
+        built.dispose();
+        sky.dispose();
+        rim.dispose();
+      },
+    };
+  }
+
+  // Legacy arenas preserved for special mini-battles (Godzilla, Hela, Surtur)
+  const stage: StageId =
+    theme === 'siege' || theme === 'hangar' ? 'loki' : theme;
+  return buildLegacyArena(stage, textures);
+}
+
+function buildLegacyArena(stage: StageId, textures: ArenaTextureSet): BuiltArena {
   const group = new THREE.Group();
   const animatedProps: BuiltArena['animatedProps'] = [];
 
-  // Shared outer extended terrain so the arena never looks boxed in an empty void
   let groundTex = textures.lokiGround;
   let skyColor = 0x162235;
   let fogColor = 0x18253a;
@@ -72,7 +373,6 @@ export function buildArena(stage: StageId, textures: ArenaTextureSet): BuiltAren
     borderAccent = 0x22c55e;
   }
 
-  // Extended horizon plane
   const outerGeo = new THREE.PlaneGeometry(240, 240);
   outerGeo.rotateX(-Math.PI / 2);
   const outerMat = new THREE.MeshStandardMaterial({
@@ -85,7 +385,6 @@ export function buildArena(stage: StageId, textures: ArenaTextureSet): BuiltAren
   outer.receiveShadow = true;
   group.add(outer);
 
-  // Main circular combat floor
   const floorGeo = new THREE.CylinderGeometry(ARENA_RADIUS + 1.2, ARENA_RADIUS + 2.4, 0.4, 48);
   const floorMat = new THREE.MeshStandardMaterial({
     map: groundTex,
@@ -97,7 +396,6 @@ export function buildArena(stage: StageId, textures: ArenaTextureSet): BuiltAren
   floor.receiveShadow = true;
   group.add(floor);
 
-  // Crisp arena boundary ring so player instinctively reads playable area in 1 second
   const rimGeo = new THREE.RingGeometry(ARENA_RADIUS - 0.15, ARENA_RADIUS + 0.35, 64);
   rimGeo.rotateX(-Math.PI / 2);
   const rimMat = new THREE.MeshBasicMaterial({
@@ -112,7 +410,6 @@ export function buildArena(stage: StageId, textures: ArenaTextureSet): BuiltAren
   rim.position.y = 0.025;
   group.add(rim);
 
-  // Central focal floor ring
   const centerRingGeo = new THREE.PlaneGeometry(14, 14);
   centerRingGeo.rotateX(-Math.PI / 2);
   const centerRingMat = new THREE.MeshBasicMaterial({
@@ -128,7 +425,6 @@ export function buildArena(stage: StageId, textures: ArenaTextureSet): BuiltAren
   group.add(centerRing);
 
   if (stage === 'loki') {
-    // Damaged urban skyline silhouettes beyond playable boundary
     const towerGeo = new THREE.BoxGeometry(1, 1, 1);
     const towerMat = new THREE.MeshStandardMaterial({ color: 0x222c3c, roughness: 0.7, metalness: 0.35 });
     const count = 26;
@@ -148,7 +444,6 @@ export function buildArena(stage: StageId, textures: ArenaTextureSet): BuiltAren
     inst.computeBoundingSphere();
     group.add(inst);
 
-    // Overhead Chitauri invasion sky portal
     const portalGroup = new THREE.Group();
     portalGroup.position.set(0, 21, -22);
     portalGroup.rotation.x = 0.65;
@@ -164,45 +459,7 @@ export function buildArena(stage: StageId, textures: ArenaTextureSet): BuiltAren
     group.add(portalGroup);
     animatedProps.push({ obj: outerRing, speed: 0.7, type: 'spin' });
     animatedProps.push({ obj: innerRing, speed: -1.1, type: 'spin' });
-
-    // Street barricade bollards at perimeter
-    const bollardMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.65, metalness: 0.4 });
-    for (let i = 0; i < 8; i++) {
-      const a = (i / 8) * Math.PI * 2 + 0.2;
-      const b = new THREE.Mesh(new THREE.BoxGeometry(2.6, 1.0, 0.75), bollardMat);
-      b.position.set(Math.cos(a) * (ARENA_RADIUS + 1.0), 0.5, Math.sin(a) * (ARENA_RADIUS + 1.0));
-      b.rotation.y = -a + Math.PI / 2;
-      b.castShadow = true;
-      b.receiveShadow = true;
-      group.add(b);
-    }
-  } else if (stage === 'ultron') {
-    // Towering foundry reactor columns & overhead gantries
-    const colMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.4, metalness: 0.85 });
-    const glowMat = new THREE.MeshBasicMaterial({ color: 0xf97316, transparent: true, opacity: 0.85 });
-    for (let i = 0; i < 6; i++) {
-      const a = (i / 6) * Math.PI * 2;
-      const r = ARENA_RADIUS + 6.5;
-      const pillar = new THREE.Mesh(new THREE.CylinderGeometry(1.4, 1.8, 16, 8), colMat);
-      pillar.position.set(Math.cos(a) * r, 7.5, Math.sin(a) * r);
-      pillar.castShadow = true;
-      group.add(pillar);
-
-      const band = new THREE.Mesh(new THREE.CylinderGeometry(1.55, 1.55, 0.55, 8), glowMat);
-      band.position.set(Math.cos(a) * r, 5.2, Math.sin(a) * r);
-      group.add(band);
-    }
-
-    // Giant rotating core turbine ring in the backdrop
-    const turbine = new THREE.Mesh(
-      new THREE.TorusGeometry(9.5, 0.65, 10, 32),
-      new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.3, metalness: 0.9, emissive: 0x991b1b, emissiveIntensity: 0.35 })
-    );
-    turbine.position.set(0, 11.5, -27);
-    group.add(turbine);
-    animatedProps.push({ obj: turbine, speed: 0.55, type: 'spin' });
   } else if (stage === 'thanos') {
-    // Fractured cosmic monoliths & hovering basalt boulders
     const rockGeo = new THREE.DodecahedronGeometry(1.4, 0);
     const rockMat = new THREE.MeshStandardMaterial({ color: 0x4a3b4f, roughness: 0.85, metalness: 0.15 });
     const count = 22;
@@ -220,29 +477,7 @@ export function buildArena(stage: StageId, textures: ArenaTextureSet): BuiltAren
     }
     inst.computeBoundingSphere();
     group.add(inst);
-
-    // Tilted planetary ring looming across horizon
-    const planetRing = new THREE.Mesh(
-      new THREE.TorusGeometry(30, 0.6, 8, 64),
-      new THREE.MeshBasicMaterial({ color: 0xc084fc, transparent: true, opacity: 0.25 })
-    );
-    planetRing.position.set(0, 18, -32);
-    planetRing.rotation.x = 1.15;
-    planetRing.rotation.y = 0.35;
-    group.add(planetRing);
-    animatedProps.push({ obj: planetRing, speed: 0.08, type: 'spin' });
-
-    // Broken monolith pillars around edge
-    for (let i = 0; i < 6; i++) {
-      const a = (i / 6) * Math.PI * 2 + 0.4;
-      const shard = new THREE.Mesh(new THREE.BoxGeometry(2.2, 9 + (i % 3) * 3, 2.0), rockMat);
-      shard.position.set(Math.cos(a) * (ARENA_RADIUS + 4.5), 3.2, Math.sin(a) * (ARENA_RADIUS + 4.5));
-      shard.rotation.z = (Math.random() - 0.5) * 0.42;
-      shard.rotation.y = -a;
-      group.add(shard);
-    }
   } else {
-    // Doctor Doom: Latverian Rift Citadel — towering gothic-futuristic bastions + multiverse tear
     const steelMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.38, metalness: 0.8 });
     const trimMat = new THREE.MeshBasicMaterial({ color: 0x22c55e, transparent: true, opacity: 0.72 });
     for (let i = 0; i < 8; i++) {
@@ -252,51 +487,39 @@ export function buildArena(stage: StageId, textures: ArenaTextureSet): BuiltAren
       tower.position.set(Math.cos(a) * r, 10.5, Math.sin(a) * r);
       tower.rotation.y = -a;
       group.add(tower);
-      const spire = new THREE.Mesh(new THREE.ConeGeometry(2.5, 6.5, 4), steelMat);
-      spire.position.set(Math.cos(a) * r, 24.5, Math.sin(a) * r);
-      spire.rotation.y = -a + Math.PI / 4;
-      group.add(spire);
       const conduit = new THREE.Mesh(new THREE.BoxGeometry(0.45, 18, 0.45), trimMat);
       conduit.position.set(Math.cos(a) * (r - 1.6), 9.5, Math.sin(a) * (r - 1.6));
       group.add(conduit);
     }
-
-    // Fractured multiverse tear dominating the back sky
-    const rift = new THREE.Mesh(
-      new THREE.TorusGeometry(8.5, 0.42, 8, 32),
-      new THREE.MeshBasicMaterial({ color: 0x22c55e, transparent: true, opacity: 0.85 })
-    );
-    rift.position.set(0, 14.5, -24);
-    rift.scale.set(1.5, 0.75, 1);
-    group.add(rift);
-    animatedProps.push({ obj: rift, speed: 0.38, type: 'rift' });
-
-    const riftInner = new THREE.Mesh(
-      new THREE.TorusGeometry(5.5, 0.3, 8, 28),
-      new THREE.MeshBasicMaterial({ color: 0xa855f7, transparent: true, opacity: 0.65 })
-    );
-    riftInner.position.set(0, 14.5, -23.5);
-    riftInner.scale.set(0.8, 1.4, 1);
-    group.add(riftInner);
-    animatedProps.push({ obj: riftInner, speed: -0.62, type: 'rift' });
   }
 
   return {
+    theme: stage,
+    isDetailed3D: false,
     group,
     skyColor,
     fogColor,
     fogDensity,
+    exposure: 1.1,
     keyColor,
     keyIntensity,
+    keyPosition: [18, 28, 16],
     hemiSky,
     hemiGround,
     hemiIntensity,
     rimColor,
+    rimIntensity: 1.0,
+    effectMult: 1.0,
+    ringEmissive: 1.8,
     animatedProps,
   };
 }
 
 export function disposeArena(arena: BuiltArena): void {
+  if (arena.dispose) {
+    arena.dispose();
+    return;
+  }
   arena.group.traverse((obj) => {
     if ((obj as THREE.Mesh).isMesh) {
       const m = obj as THREE.Mesh;

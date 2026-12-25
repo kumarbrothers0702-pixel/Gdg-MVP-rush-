@@ -116,3 +116,18 @@ These standalone bonus encounters keep the core 4-stage competition boss rush un
   - **Doctor Doom:** Levitating sorcerer hover idle with black-and-emerald hand sparks; performs **Black & Green Arcane Volley** (sweeping dual-palm cast launching an obsidian shadow orb flanked by emerald bolts and beams) and **Dark Rift Eruption** (ritual skyward levitation summoning black-and-emerald rift pillars).
   - **Hela / Surtur / Godzilla:** Dedicated `sword_sweep` cleaves and chest-heaving `roar` animations synced to their Nightsword volleys, Twilight Sword slams, and Atomic Breath beams.
 
+---
+
+## 9. Integrated High-Detail 3D Arenas (`src/game/arenas3d/`)
+
+- **Opening Title Screen — Avengers Tower Siege:** Curved Avengers Tower, glowing blue **A** battle pad flush at `y = 0`, ruined overpass, Chrysler skyline, sunset sky dome, and pulsing alien mothership beam.
+- **Select Hero — Avengers Selection Hangar:** Smooth camera transition into the Hangar with the glowing cyan **A** turntable, spinning holo globe, consoles, 3 hero relic cases, and sunset Avengers Tower out the curved window. Clicking **Back** glides smoothly back to **Tower Siege**.
+- **Boss & Practice Arenas (Scaled `2.02×` to preserve full `ARENA_RADIUS = 19.5` circular combat space):**
+  - **Loki → Avengers Compound Ruin** (shattered `A` monument, burning rubble, rising embers, hovering Quinjet, sunset skyline).
+  - **Ultron → Ultron Citadel Core** (robotic manipulator arms, pulsing crimson 5-ring core beam, holographic displays, procedural skull banners).
+  - **Thanos → Cosmic Fracture** (floating cratered planet, broken orbital arch, drifting asteroids, cosmic nebula sky dome).
+  - **Doctor Doom → Castle Doom Courtyard** (full 3D multi-spire gothic Castle Doom fortress, glowing green brazier towers, forked emerald thunder lightning, stormy sky dome).
+  - **Godzilla / Hela / Surtur** keep their dedicated legacy special event arenas unchanged.
+- **Zero-404 Procedural Assets:** Every arena uses 100% procedural Three.js geometry and `CanvasTexture` PBR maps with matched lighting moods, horizon fog, sky domes (`camera.far = 1200`), and per-frame animations.
+
+

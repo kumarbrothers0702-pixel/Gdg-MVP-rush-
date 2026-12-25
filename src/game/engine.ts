@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { BUNDLED_MODELS } from 'virtual:bundled-models';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { BuiltArena, buildArena, disposeArena } from './arenas';
+import { ArenaTheme, BuiltArena, buildArena, disposeArena } from './arenas';
 import { ProceduralAudio } from './audio';
 import {
   buildCombatProfile,
@@ -372,7 +372,7 @@ export class AvengersRushEngine {
 
     const w = container.clientWidth || window.innerWidth;
     const h = container.clientHeight || window.innerHeight;
-    this.camera = new THREE.PerspectiveCamera(46, Math.max(0.5, w / Math.max(1, h)), 0.5, 260);
+    this.camera = new THREE.PerspectiveCamera(46, Math.max(0.5, w / Math.max(1, h)), 0.5, 1200);
     this.camera.position.set(0, 14, 24);
     this.camera.lookAt(0, 1.5, 0);
 
@@ -402,8 +402,8 @@ export class AvengersRushEngine {
     this.vfx = new VFXManager(this.isSoftwareGl ? 140 : 240);
     this.scene.add(this.vfx.group);
 
-    // Build initial hero selection turntable over live Loki plaza background
-    this.loadArena('loki');
+    // Opening title scene: Avengers Tower Siege battle pad with curved Tower & mothership beam
+    this.loadArena('siege');
     this.showcaseHeroes = {
       ironman: buildHeroModel('ironman', this.textures.contactShadow, this.textures.runeRing),
       captain: buildHeroModel('captain', this.textures.contactShadow, this.textures.runeRing),
@@ -412,8 +412,8 @@ export class AvengersRushEngine {
     HERO_LIST.forEach((id, i) => {
       const m = this.showcaseHeroes[id];
       const angle = (i - 1) * 0.65;
-      m.root.position.set(Math.sin(angle) * 4.4, 0, Math.cos(angle) * 1.4 - 1.5);
-      m.root.rotation.y = -angle * 0.45;
+      m.root.position.set(Math.sin(angle) * 2.85, 0, Math.cos(angle) * 0.9 - 0.6);
+      m.root.rotation.y = -angle * 0.42;
       this.showcaseGroup.add(m.root);
     });
     this.scene.add(this.showcaseGroup);
@@ -657,18 +657,19 @@ export class AvengersRushEngine {
   }
 
   private restoreArenaLighting(): void {
-    this.keyLight.position.set(16, 26, 18);
-    this.rimLight.position.set(-18, 14, -20);
-    this.rimLight.intensity = 1.25;
     if (this.currentArena) {
+      this.renderer.toneMappingExposure = this.currentArena.exposure;
       this.scene.background = new THREE.Color(this.currentArena.skyColor);
       this.scene.fog = new THREE.FogExp2(this.currentArena.fogColor, this.currentArena.fogDensity);
       this.keyLight.color.setHex(this.currentArena.keyColor);
       this.keyLight.intensity = this.currentArena.keyIntensity;
+      this.keyLight.position.set(...this.currentArena.keyPosition);
       this.hemiLight.color.setHex(this.currentArena.hemiSky);
       this.hemiLight.groundColor.setHex(this.currentArena.hemiGround);
       this.hemiLight.intensity = this.currentArena.hemiIntensity;
       this.rimLight.color.setHex(this.currentArena.rimColor);
+      this.rimLight.intensity = this.currentArena.rimIntensity;
+      this.rimLight.position.set(-18, 14, -20);
     }
   }
 
@@ -947,8 +948,8 @@ export class AvengersRushEngine {
     this.activeSpecialBoss = eventId === 'gojira' ? 'gojira' : 'hela';
     this.clearCombatEntities();
 
-    // Reuse best matching arena backdrop and tint atmosphere for storm (Godzilla) or Asgard (Ragnarok)
-    this.loadArena(eventId === 'gojira' ? 'loki' : 'thanos');
+    // Preserve existing legacy arenas for special mini-battles (Godzilla, Hela, Surtur)
+    this.loadArena(eventId === 'gojira' ? 'loki' : 'thanos', true);
     if (eventId === 'gojira') {
       this.scene.background = new THREE.Color(0x0b1a2b);
       this.scene.fog = new THREE.FogExp2(0x0e2238, 0.015);
@@ -1004,11 +1005,10 @@ export class AvengersRushEngine {
       this.orbitControls.enabled = false;
       this.viewerGroup.visible = false;
       this.clearViewerModel();
-      if (this.currentArena) this.currentArena.group.visible = true;
       this.vfx.group.visible = true;
-      this.restoreArenaLighting();
     }
     this.phase = 'select';
+    this.loadArena('hangar');
     this.showcaseGroup.visible = true;
     this.clearCombatEntities();
     this.emitSnapshot(true);
@@ -1018,8 +1018,8 @@ export class AvengersRushEngine {
     this.audio.unlock();
     this.clearCombatEntities();
     this.phase = 'title';
+    this.loadArena('siege');
     this.showcaseGroup.visible = true;
-    this.loadArena('loki');
     this.emitSnapshot(true);
   }
 
@@ -1059,16 +1059,18 @@ export class AvengersRushEngine {
     this.resetPracticeCombo();
     this.clearCombatEntities();
 
-    const arenaStage: StageId = isSpecialSlot(this.practiceTargetSlot)
-      ? this.practiceTargetSlot === 'surtur'
+    const slot = this.practiceTargetSlot;
+    const isSpecialTarget = isSpecialSlot(slot);
+    const arenaStage: StageId = isSpecialTarget
+      ? slot === 'surtur'
         ? 'doom'
-        : this.practiceTargetSlot === 'hela'
+        : slot === 'hela'
           ? 'thanos'
           : 'loki'
-      : this.practiceTargetSlot;
-    this.loadArena(arenaStage);
+      : slot;
+    this.loadArena(arenaStage, isSpecialTarget);
     this.stage = arenaStage;
-    this.activeSpecialBoss = isSpecialSlot(this.practiceTargetSlot) ? this.practiceTargetSlot : null;
+    this.activeSpecialBoss = isSpecialTarget ? slot : null;
 
     this.playerX = 0;
     this.playerZ = 5.2;
@@ -1130,8 +1132,17 @@ export class AvengersRushEngine {
       const bz = this.bossZ;
       this.scene.remove(this.bossModel.root);
       disposeCharacter(this.bossModel);
-      this.activeSpecialBoss = isSpecialSlot(targetSlot) ? targetSlot : null;
-      if (!isSpecialSlot(targetSlot)) this.stage = targetSlot;
+      const isSpecialTarget = isSpecialSlot(targetSlot);
+      const arenaStage: StageId = isSpecialTarget
+        ? targetSlot === 'surtur'
+          ? 'doom'
+          : targetSlot === 'hela'
+            ? 'thanos'
+            : 'loki'
+        : targetSlot;
+      this.loadArena(arenaStage, isSpecialTarget);
+      this.activeSpecialBoss = isSpecialTarget ? targetSlot : null;
+      this.stage = arenaStage;
       this.bossModel = this.buildPracticeTarget(targetSlot);
       this.bossModel.root.position.set(bx, 0, bz);
       this.bossHp = this.bossMaxHp;
@@ -1235,8 +1246,8 @@ export class AvengersRushEngine {
   public returnToSelect(): void {
     this.clearCombatEntities();
     this.phase = 'select';
+    this.loadArena('hangar');
     this.showcaseGroup.visible = true;
-    this.loadArena('loki');
     this.emitSnapshot(true);
   }
 
@@ -1357,23 +1368,29 @@ export class AvengersRushEngine {
     this.cooldowns = { primary: 0, secondary: 0, dodge: 0, special: 0, coop: 0 };
   }
 
-  private loadArena(stage: StageId): void {
+  private loadArena(theme: ArenaTheme, useLegacy = false): void {
+    const targetDetailed = !useLegacy;
+    if (
+      this.currentArena &&
+      this.currentArena.theme === theme &&
+      this.currentArena.isDetailed3D === targetDetailed
+    ) {
+      this.currentArena.group.visible = true;
+      this.restoreArenaLighting();
+      return;
+    }
     if (this.currentArena) {
       this.scene.remove(this.currentArena.group);
       disposeArena(this.currentArena);
     }
-    const arena = buildArena(stage, this.textures);
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    const arena = buildArena(theme, this.textures, {
+      maxAnisotropy: maxAniso,
+      useLegacy,
+    });
     this.currentArena = arena;
     this.scene.add(arena.group);
-
-    this.scene.background = new THREE.Color(arena.skyColor);
-    this.scene.fog = new THREE.FogExp2(arena.fogColor, arena.fogDensity);
-    this.keyLight.color.setHex(arena.keyColor);
-    this.keyLight.intensity = arena.keyIntensity;
-    this.hemiLight.color.setHex(arena.hemiSky);
-    this.hemiLight.groundColor.setHex(arena.hemiGround);
-    this.hemiLight.intensity = arena.hemiIntensity;
-    this.rimLight.color.setHex(arena.rimColor);
+    this.restoreArenaLighting();
   }
 
   private clearCombatEntities(): void {
@@ -2619,6 +2636,14 @@ export class AvengersRushEngine {
   private updateSceneProps(dt: number): void {
     if (!this.currentArena) return;
     const instability = this.stage === 'doom' ? this.config.multiverseInstability : 1;
+    if (this.currentArena.update) {
+      this.currentArena.update(
+        this.simTime,
+        dt,
+        this.currentArena.effectMult * instability,
+        this.currentArena.ringEmissive
+      );
+    }
     for (const p of this.currentArena.animatedProps) {
       if (p.type === 'spin') p.obj.rotation.z += p.speed * dt;
       else if (p.type === 'rift') {
@@ -2629,32 +2654,41 @@ export class AvengersRushEngine {
 
   private updateShowcase(dt: number): void {
     this.showcaseTurnAngle += dt * 0.22;
+    const inHangar = this.phase === 'select';
     HERO_LIST.forEach((id, i) => {
       const m = this.showcaseHeroes[id];
       const isSelected = id === this.selectedHero;
       const baseAngle = (i - 1) * 0.68;
-      const targetScale = isSelected ? 1.18 : 0.92;
+      const targetScale = isSelected ? 1.12 : 0.92;
       m.root.scale.setScalar(THREE.MathUtils.damp(m.root.scale.x, targetScale, 6, dt));
       m.root.position.z = THREE.MathUtils.damp(
         m.root.position.z,
-        isSelected ? 1.8 : -1.6,
+        isSelected ? (inHangar ? 1.1 : 0.7) : -0.9,
         5,
         dt
       );
       m.root.rotation.y = isSelected
-        ? Math.sin(this.simTime * 0.8) * 0.42
-        : -baseAngle * 0.5;
+        ? Math.sin(this.simTime * 0.8) * 0.38
+        : -baseAngle * 0.48;
       this.animateCharacterIdle(m, this.simTime + i * 1.1, isSelected ? 1.2 : 0.6);
     });
 
-    const camTargetX = this.phase === 'select'
-      ? (this.selectedHero === 'ironman' ? -3.4 : this.selectedHero === 'thor' ? 3.4 : 0)
-      : Math.sin(this.showcaseTurnAngle) * 3.8;
-    const camTargetZ = this.phase === 'select' ? 10.6 : 13.5;
-    this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, camTargetX, 3.2, dt);
-    this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, this.phase === 'select' ? 3.6 : 4.8, 3.2, dt);
-    this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, camTargetZ, 3.2, dt);
-    this.camera.lookAt(camTargetX * 0.55, 1.5, 0);
+    if (inHangar) {
+      // Smoothly frame the selected hero on the glowing cyan A turntable inside the Hangar
+      const camTargetX =
+        this.selectedHero === 'ironman' ? -2.2 : this.selectedHero === 'thor' ? 2.2 : 0;
+      this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, camTargetX, 3.0, dt);
+      this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, 2.85, 3.0, dt);
+      this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, 9.6, 3.0, dt);
+      this.camera.lookAt(camTargetX * 0.42, 1.9, -2.5);
+    } else {
+      // Dramatic Tower Siege opening vista framing the blue A pad, Avengers Tower & mothership beam
+      const camTargetX = Math.sin(this.showcaseTurnAngle) * 1.9;
+      this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, camTargetX, 2.8, dt);
+      this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, 3.2, 2.8, dt);
+      this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, 13.6, 2.8, dt);
+      this.camera.lookAt(0, 2.65, -4.8);
+    }
   }
 
   private updateIntroCamera(dt: number): void {

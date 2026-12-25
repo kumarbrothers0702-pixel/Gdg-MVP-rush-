@@ -78,6 +78,12 @@ Chronological record of all code changes, model organization, GitHub push/pull s
     - Replaced inline attack firing in `src/game/engine.ts` with `executeBossAttack()` and `updateBossAmbientFx()` so **Thanos** alternates between **Power Stone Slam** (violet pillar/shockwave/vortex) and **Mind Stone Beam** (golden gauntlet beam), **Doctor Doom** casts **Black & Green Arcane Volley** (obsidian shadow orb + emerald beams/sparks) and **Dark Rift Eruption**, and **Hela**, **Surtur**, **Godzilla**, **Loki**, and **Ultron** each have synced moves and VFX.
     - Added `triggerPracticeBossAttack(isSpecial)` and dynamic move buttons in `src/components/PracticeOverlay.tsx` (wired in `src/App.tsx`) to preview every villain's signature attacks on demand inside **Practice**.
 
+11. **3D Environment Integration (`avengers-rush-—-3d-compound-arena (4)`)**
+    - Copied all 6 high-detail procedural arena builders + 6 texture modules verbatim into `src/game/arenas3d/` (`buildTowerSiegeArena`, `buildHangarArena`, `buildArena`, `buildUltronArena`, `buildCosmicArena`, `buildDoomArena`).
+    - Removed missing `/assets/arenas/details/*.png` loads in `buildUltronArena.ts` (uses procedural `bannerTex`) and `buildDoomArena.ts` (uses procedural `fallbackDoomTex` and full 3D `buildGothicSpire` fortress skyline with dynamic emerald lightning window flash) for zero 404s.
+    - Updated `src/game/arenas.ts` to scale all 4 combat arenas (`Compound`/Loki, `Ultron`, `Cosmic`/Thanos, `Doom`) by **`2.02×`** so their `9.85`-radius decks match `ARENA_RADIUS = 19.5` flush at `y = 0`, attach exact sky domes per arena, and preserve legacy arenas for `gojira`, `hela`, and `surtur`.
+    - Updated `src/game/engine.ts` (`camera.far = 1200`, `loadArena(theme, useLegacy)`, `restoreArenaLighting()` with exact `toneMappingExposure` + `keyPosition`, per-frame `currentArena.update()`, Title → **Tower Siege**, Select Hero → **Hangar** with smooth camera glide, Back → **Tower Siege**, dynamic room swapping inside **Practice**).
+
 ---
 
 ## 2. Current `public/models/` File Map (13 Active `.glb` Models)
