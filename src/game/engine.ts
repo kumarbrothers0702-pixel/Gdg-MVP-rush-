@@ -181,7 +181,7 @@ export class AvengersRushEngine {
 
   private currentArena: BuiltArena | null = null;
   private showcaseGroup = new THREE.Group();
-  private showcaseHeroes: Record<HeroId, ArticulatedCharacter>;
+  private showcaseHeroes: Partial<Record<HeroId, ArticulatedCharacter>>;
   private showcaseTurnAngle = 0;
 
   // Dedicated Character aesthetic viewer (.glb studio stage with OrbitControls)
@@ -248,6 +248,23 @@ export class AvengersRushEngine {
   private lastLeftClickTime = 0;
   private ironManThrusterTimer = 0;
   private hiddenBaseHammerMesh: THREE.Object3D | null = null;
+  private visionBoomerang: {
+    phase: 'out' | 'return';
+    originX: number;
+    originZ: number;
+    dirX: number;
+    dirZ: number;
+    timer: number;
+    hasHit: boolean;
+    damage: number;
+  } | null = null;
+  private visionPhaseRush: {
+    dirX: number;
+    dirZ: number;
+    timer: number;
+    hasHit: boolean;
+    damage: number;
+  } | null = null;
   private cooldowns = { primary: 0, secondary: 0, dodge: 0, special: 0, coop: 0 };
   private hasMovedTutorial = false;
   private hasAttackedTutorial = false;
@@ -428,6 +445,7 @@ export class AvengersRushEngine {
     };
     HERO_LIST.forEach((id, i) => {
       const m = this.showcaseHeroes[id];
+      if (!m) return;
       const angle = (i - 1) * 0.65;
       m.root.position.set(Math.sin(angle) * 2.85, 0, Math.cos(angle) * 0.9 - 0.6);
       m.root.rotation.y = -angle * 0.42;
@@ -537,7 +555,10 @@ export class AvengersRushEngine {
   }
 
   private attachWeaponsToActiveRigs(): void {
-    HERO_LIST.forEach((id) => attachWeaponsToCharacter(this.showcaseHeroes[id], this.weaponTemplates));
+    HERO_LIST.forEach((id) => {
+      const m = this.showcaseHeroes[id];
+      if (m) attachWeaponsToCharacter(m, this.weaponTemplates);
+    });
     if (this.playerModel) attachWeaponsToCharacter(this.playerModel, this.weaponTemplates);
     if (this.companionModel) attachWeaponsToCharacter(this.companionModel, this.weaponTemplates);
   }
@@ -919,6 +940,7 @@ export class AvengersRushEngine {
 
   private replaceShowcaseHero(heroId: HeroId): void {
     const prev = this.showcaseHeroes[heroId];
+    if (!prev) return;
     const pos = prev.root.position.clone();
     const rotY = prev.root.rotation.y;
     const scale = prev.root.scale.x;
@@ -1101,6 +1123,7 @@ export class AvengersRushEngine {
 
   public openHeroSelect(): void {
     this.audio.unlock();
+    if (this.selectedHero === 'vision') this.selectedHero = 'ironman';
     if (this.phase === 'viewer') {
       this.viewerGroup.visible = false;
       this.clearViewerModel();
@@ -1123,6 +1146,7 @@ export class AvengersRushEngine {
 
   public returnToTitle(): void {
     this.audio.unlock();
+    if (this.selectedHero === 'vision') this.selectedHero = 'ironman';
     this.clearCombatEntities();
     this.practiceComboView = false;
     this.phase = 'title';
@@ -1220,6 +1244,9 @@ export class AvengersRushEngine {
 
   public setPracticeHero(heroId: HeroId, variant: ModelVariant = this.practiceHeroVariant): void {
     this.audio.unlock();
+    this.visionBoomerang = null;
+    this.visionPhaseRush = null;
+    this.setVisionPhaseOpacity(1);
     this.selectedHero = heroId;
     this.practiceHeroVariant = variant;
     const h = HEROES[heroId];
@@ -1382,6 +1409,9 @@ export class AvengersRushEngine {
     this.audio.unlock();
     this.orbitControls.enabled = false;
     this.practiceComboView = false;
+    if (this.selectedHero === 'vision' && (!heroId || heroId === 'vision')) {
+      this.selectedHero = 'ironman';
+    }
     if (this.phase === 'viewer') {
       this.viewerGroup.visible = false;
       this.clearViewerModel();
@@ -1588,6 +1618,9 @@ export class AvengersRushEngine {
     });
     this.projectiles = [];
     this.restoreHeldWeaponVisibility();
+    this.visionBoomerang = null;
+    this.visionPhaseRush = null;
+    this.setVisionPhaseOpacity(1);
     this.hazards.forEach((hz) => {
       this.scene.remove(hz.mesh);
       (hz.mesh.material as THREE.Material).dispose();
@@ -1814,6 +1847,31 @@ export class AvengersRushEngine {
     return out;
   }
 
+  private getHeadWorldPos(out: THREE.Vector3, dx: number, dz: number): THREE.Vector3 {
+    const headBone = this.playerModel?.proceduralRig?.bones.head?.node;
+    if (headBone && this.playerModel) {
+      this.playerModel.root.updateMatrixWorld(true);
+      headBone.getWorldPosition(out);
+      out.x += dx * 0.16;
+      out.y += 0.12;
+      out.z += dz * 0.16;
+      return out;
+    }
+    out.set(this.playerX + dx * 0.25, 1.92, this.playerZ + dz * 0.25);
+    return out;
+  }
+
+  private setVisionPhaseOpacity(opacity: number): void {
+    if (!this.playerModel) return;
+    const isTransparent = opacity < 0.99;
+    this.playerModel.primaryMaterials.forEach((mat) => {
+      mat.transparent = isTransparent;
+      mat.opacity = opacity;
+      mat.depthWrite = !isTransparent;
+      mat.needsUpdate = true;
+    });
+  }
+
   private restoreHeldWeaponVisibility(): void {
     if (this.playerModel?.attachedWeapon) {
       this.playerModel.attachedWeapon.visible = true;
@@ -1829,6 +1887,38 @@ export class AvengersRushEngine {
   }
 
   private tryPlayerBoomerangThrow(): void {
+    if (this.selectedHero === 'vision') {
+      if (this.visionBoomerang || this.visionPhaseRush) return;
+      const hero = HEROES.vision;
+      const spec = hero.abilities.secondary;
+      if (this.phase !== 'practice' && (this.cooldowns.secondary > 0 || this.playerResource < spec.resourceCost)) {
+        return;
+      }
+      this.hasAttackedTutorial = true;
+      this.cooldowns.secondary = spec.cooldown * this.config.cooldownMult;
+      this.playerResource = Math.max(0, this.playerResource - Math.min(spec.resourceCost, this.playerResource));
+      this.playerActionKind = 'throw';
+      this.playerAnimDuration = 0.72;
+      this.playerAnimTimer = 0.72;
+      const { dx, dz } = this.getAimDir();
+      this.playerYaw = Math.atan2(dx, dz);
+      const dmg = Math.round(spec.damage * this.config.heroDamageMult);
+      this.pushComboMove('Solar Boomerang Charge');
+      recordAttack(this.telemetry, spec.category, true);
+      this.audio.repulsor();
+      this.vfx.spawnBurst(this.playerX, 1.4, this.playerZ, 0xeab308, 14, 7, 0.55, 6);
+      this.visionBoomerang = {
+        phase: 'out',
+        originX: this.playerX,
+        originZ: this.playerZ,
+        dirX: dx,
+        dirZ: dz,
+        timer: 0.42,
+        hasHit: false,
+        damage: dmg,
+      };
+      return;
+    }
     if (this.hasActiveBoomerang()) return;
     if (this.selectedHero !== 'captain' && this.selectedHero !== 'thor') return;
     const hero = HEROES[this.selectedHero];
@@ -1958,6 +2048,14 @@ export class AvengersRushEngine {
             ? 'Left Hand Repulsor'
             : 'Dual Repulsor Blast'
       );
+    } else if (this.selectedHero === 'vision') {
+      this.pushComboMove(
+        this.playerComboStep === 1
+          ? 'Mind Stone Beam'
+          : this.playerComboStep === 2
+            ? 'Solar Focus Beam'
+            : 'Mind Stone Finisher'
+      );
     } else if (this.selectedHero === 'captain') {
       this.pushComboMove(
         this.playerComboStep === 1 ? 'Shield Lunge' : this.playerComboStep === 2 ? 'Right Cross' : 'Shield Slam'
@@ -2003,6 +2101,33 @@ export class AvengersRushEngine {
         this.vfx.spawnBurst(lOrigin.x, lOrigin.y, lOrigin.z, 0xf59e0b, 12, 7, 0.7, 5);
         this.shakeStrength = Math.max(this.shakeStrength, 0.22);
       }
+    } else if (this.selectedHero === 'vision') {
+      // Vision fires Mind Stone beams directly from his forehead/head bone!
+      this.audio.unibeam();
+      const headOrigin = this.getHeadWorldPos(_v1, dx, dz);
+      const beamLen = this.playerComboStep === 3 ? 19 : 16;
+      const targetPos = _v2.set(headOrigin.x + dx * beamLen, 1.45, headOrigin.z + dz * beamLen);
+      const beamColor = this.playerComboStep === 2 ? 0x10b981 : 0xfacc15;
+      this.spawnProjectile(
+        headOrigin.x,
+        headOrigin.y,
+        headOrigin.z,
+        dx * 34,
+        dz * 34,
+        this.playerComboStep === 3 ? 0.7 : 0.54,
+        dmg,
+        0.95,
+        'player',
+        beamColor,
+        false,
+        this.playerComboStep === 3
+      );
+      this.vfx.spawnBeam(headOrigin, targetPos, beamColor, this.playerComboStep === 3 ? 0.42 : 0.22, 0.2);
+      this.vfx.spawnBeam(headOrigin, targetPos, 0xffffff, this.playerComboStep === 3 ? 0.18 : 0.09, 0.14);
+      this.vfx.spawnBurst(headOrigin.x, headOrigin.y, headOrigin.z, beamColor, 10, 5.5, 0.55, 5);
+      if (this.playerComboStep === 3) {
+        this.shakeStrength = Math.max(this.shakeStrength, 0.24);
+      }
     } else if (this.selectedHero === 'captain') {
       this.audio.lightHit();
       this.performMeleeArc(this.playerX, this.playerZ, dx, dz, spec.range, dmg, 0x60a5fa, false, false);
@@ -2014,7 +2139,7 @@ export class AvengersRushEngine {
   }
 
   private tryPlayerSecondary(): void {
-    if (this.selectedHero === 'captain' || this.selectedHero === 'thor') {
+    if (this.selectedHero === 'captain' || this.selectedHero === 'thor' || this.selectedHero === 'vision') {
       this.tryPlayerBoomerangThrow();
       return;
     }
@@ -2123,6 +2248,19 @@ export class AvengersRushEngine {
       this.vfx.spawnBeam(_v1, _v2, 0x38bdf8, 0.9, 0.38);
       this.vfx.spawnBeam(_v1, _v2, 0xffffff, 0.42, 0.28);
       this.performLineHit(this.playerX, this.playerZ, dx, dz, 18.5, 1.9, dmg, true, false);
+    } else if (this.selectedHero === 'vision') {
+      // Phase-Through Rush: turns intangible & passes straight through the boss!
+      this.audio.heavyHit();
+      this.setVisionPhaseOpacity(0.34);
+      this.vfx.spawnShockwave(this.playerX, this.playerZ, 0x10b981, 0.7, 4.2, 0.4);
+      this.vfx.spawnBurst(this.playerX, 1.3, this.playerZ, 0xfacc15, 18, 8, 0.75, 8);
+      this.visionPhaseRush = {
+        dirX: dx,
+        dirZ: dz,
+        timer: 0.46,
+        hasHit: false,
+        damage: dmg,
+      };
     } else if (this.selectedHero === 'captain') {
       this.audio.heavyHit();
       this.vfx.spawnShockwave(this.playerX, this.playerZ, 0x3b82f6, 1.0, spec.range + 1.4, 0.45);
@@ -2959,6 +3097,7 @@ export class AvengersRushEngine {
     const inHangar = this.phase === 'select';
     HERO_LIST.forEach((id, i) => {
       const m = this.showcaseHeroes[id];
+      if (!m) return;
       const isSelected = id === this.selectedHero;
       const baseAngle = (i - 1) * 0.68;
       const targetScale = isSelected ? 1.12 : 0.92;
@@ -3022,7 +3161,7 @@ export class AvengersRushEngine {
 
   private updateCombatCamera(dt: number): void {
     if (this.phase === 'practice' && this.practiceComboView) {
-      const focusY = this.selectedHero === 'ironman' ? 1.55 : 1.25;
+      const focusY = this.selectedHero === 'ironman' || this.selectedHero === 'vision' ? 1.55 : 1.25;
       this.orbitControls.target.x = THREE.MathUtils.damp(this.orbitControls.target.x, this.playerX, 8, dt);
       this.orbitControls.target.y = THREE.MathUtils.damp(this.orbitControls.target.y, focusY, 8, dt);
       this.orbitControls.target.z = THREE.MathUtils.damp(this.orbitControls.target.z, this.playerZ, 8, dt);
@@ -3178,7 +3317,60 @@ export class AvengersRushEngine {
 
     let vx = 0;
     let vz = 0;
-    if (this.playerDodgeTimer > 0) {
+    if (this.visionBoomerang) {
+      const vb = this.visionBoomerang;
+      vb.timer -= dt;
+      if (vb.phase === 'out') {
+        vx = vb.dirX * 28;
+        vz = vb.dirZ * 28;
+        if (Math.random() < 0.65) {
+          this.vfx.spawnBurst(this.playerX, 1.35, this.playerZ, 0xeab308, 2, 3, 0.35, 1);
+        }
+        if (!vb.hasHit && this.bossModel && Math.hypot(this.playerX - this.bossX, this.playerZ - this.bossZ) <= 2.4) {
+          vb.hasHit = true;
+          this.damageBoss(vb.damage, 'player', true, false);
+          this.vfx.spawnShockwave(this.bossX, this.bossZ, 0xeab308, 0.5, 4.2, 0.35);
+          this.vfx.spawnBurst(this.bossX, 1.4, this.bossZ, 0xfacc15, 16, 8, 0.7, 7);
+          this.audio.heavyHit();
+          vb.phase = 'return';
+          vb.timer = 0.55;
+        } else if (vb.timer <= 0) {
+          vb.phase = 'return';
+          vb.timer = 0.55;
+        }
+      } else {
+        const rx = vb.originX - this.playerX;
+        const rz = vb.originZ - this.playerZ;
+        const rd = Math.hypot(rx, rz);
+        if (rd < 1.1 || vb.timer <= 0) {
+          this.visionBoomerang = null;
+          this.vfx.spawnBurst(this.playerX, 1.35, this.playerZ, 0xeab308, 8, 4, 0.45, 2);
+        } else {
+          vx = (rx / rd) * 30;
+          vz = (rz / rd) * 30;
+        }
+      }
+    } else if (this.visionPhaseRush) {
+      const vp = this.visionPhaseRush;
+      vp.timer -= dt;
+      vx = vp.dirX * 30;
+      vz = vp.dirZ * 30;
+      if (Math.random() < 0.75) {
+        this.vfx.spawnBurst(this.playerX, 1.35, this.playerZ, 0x10b981, 2, 2.5, 0.32, 0);
+      }
+      if (!vp.hasHit && this.bossModel && Math.hypot(this.playerX - this.bossX, this.playerZ - this.bossZ) <= 2.6) {
+        vp.hasHit = true;
+        this.damageBoss(vp.damage, 'player', true, false);
+        this.vfx.spawnShockwave(this.bossX, this.bossZ, 0x10b981, 0.6, 5.2, 0.42);
+        this.vfx.spawnBurst(this.bossX, 1.4, this.bossZ, 0xfacc15, 20, 9, 0.85, 8);
+        this.audio.heavyHit();
+      }
+      if (vp.timer <= 0) {
+        this.visionPhaseRush = null;
+        this.setVisionPhaseOpacity(1);
+        this.vfx.spawnBurst(this.playerX, 1.35, this.playerZ, 0x10b981, 10, 5, 0.5, 4);
+      }
+    } else if (this.playerDodgeTimer > 0) {
       this.playerDodgeTimer -= dt;
       vx = this.playerDodgeVx;
       vz = this.playerDodgeVz;
@@ -3227,12 +3419,13 @@ export class AvengersRushEngine {
           slotId: this.selectedHero,
         }
       );
-      // Subtle Iron Man hovering repulsor boot puffs
-      if (this.selectedHero === 'ironman' && !this.playerModel.hasRealEmbeddedAnim) {
+      // Subtle Iron Man & Vision hovering repulsor/solar puffs
+      if ((this.selectedHero === 'ironman' || this.selectedHero === 'vision') && !this.playerModel.hasRealEmbeddedAnim) {
         this.ironManThrusterTimer -= dt;
         if (this.ironManThrusterTimer <= 0) {
           this.ironManThrusterTimer = 0.09;
-          this.vfx.spawnBurst(this.playerX, 0.24, this.playerZ, 0x7dd3fc, 2, 1.5, 0.34, -1.6);
+          const puffColor = this.selectedHero === 'vision' ? 0xeab308 : 0x7dd3fc;
+          this.vfx.spawnBurst(this.playerX, 0.24, this.playerZ, puffColor, 2, 1.5, 0.34, -1.6);
         }
       }
     }
@@ -4424,7 +4617,10 @@ export class AvengersRushEngine {
     this.customAssets = {};
     this.customAltAssets = {};
     this.weaponTemplates = { shield: null, stormbreaker: null };
-    HERO_LIST.forEach((id) => disposeCharacter(this.showcaseHeroes[id]));
+    HERO_LIST.forEach((id) => {
+      const m = this.showcaseHeroes[id];
+      if (m) disposeCharacter(m);
+    });
     if (this.currentArena) disposeArena(this.currentArena);
     this.vfx.dispose();
     disposeTextures(this.textures);

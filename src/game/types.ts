@@ -1,4 +1,4 @@
-export type HeroId = 'ironman' | 'captain' | 'thor';
+export type HeroId = 'ironman' | 'captain' | 'thor' | 'vision';
 
 export type StageId = 'loki' | 'ultron' | 'thanos' | 'doom';
 

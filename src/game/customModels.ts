@@ -17,10 +17,11 @@ import { VILLAINS } from './villains';
 
 export const VILLAIN_SLOTS: StageId[] = ['loki', 'ultron', 'thanos', 'doom'];
 export const HERO_SLOTS: HeroId[] = ['ironman', 'captain', 'thor'];
+export const PRACTICE_HERO_SLOTS: HeroId[] = ['ironman', 'captain', 'thor', 'vision'];
 export const SPECIAL_SLOTS: SpecialBossId[] = ['gojira', 'hela', 'surtur'];
 
 export function isHeroSlot(slotId: CharacterSlotId): slotId is HeroId {
-  return slotId === 'ironman' || slotId === 'captain' || slotId === 'thor';
+  return slotId === 'ironman' || slotId === 'captain' || slotId === 'thor' || slotId === 'vision';
 }
 
 export function isSpecialSlot(slotId: CharacterSlotId): slotId is SpecialBossId {
@@ -91,6 +92,8 @@ export function getSlotAccentHex(slotId: CharacterSlotId): number {
       return 0x3b82f6;
     case 'thor':
       return 0x38bdf8;
+    case 'vision':
+      return 0xeab308;
     case 'loki':
       return 0x10b981;
     case 'ultron':
@@ -272,6 +275,10 @@ function loadGLBFromSource(
           const finalSphere = new THREE.Sphere();
           finalBox.getBoundingSphere(finalSphere);
 
+          if (slotId === 'vision') {
+            autoRigStaticHumanoid(wrapper, finalSize.y, enableShadows);
+          }
+
           resolve({
             slotId,
             variant,
@@ -298,6 +305,176 @@ function loadGLBFromSource(
       }
     );
   });
+}
+
+/**
+ * Converts a static unrigged humanoid GLB (e.g., vision.glb) into a 16-bone SkinnedMesh
+ * in normalized character space (+Y up, +Z forward, +X left, -X right) so bindProceduralRig
+ * drives its head, torso, arms, hands, and legs cleanly.
+ */
+function autoRigStaticHumanoid(wrapper: THREE.Group, height: number, enableShadows: boolean): void {
+  let hasSkinned = false;
+  const staticMeshes: THREE.Mesh[] = [];
+  wrapper.traverse((obj) => {
+    if ((obj as THREE.SkinnedMesh).isSkinnedMesh) hasSkinned = true;
+    else if ((obj as THREE.Mesh).isMesh) staticMeshes.push(obj as THREE.Mesh);
+  });
+  if (hasSkinned || staticMeshes.length === 0) return;
+
+  const H = Math.max(0.5, height);
+  const mkBone = (name: string, x: number, y: number, z: number, parent?: THREE.Bone): THREE.Bone => {
+    const b = new THREE.Bone();
+    b.name = name;
+    b.position.set(x, y, z);
+    if (parent) parent.add(b);
+    return b;
+  };
+
+  // 16-bone Mixamo-named hierarchy
+  const hips = mkBone('Hips', 0, 0.52 * H, 0);
+  const spine = mkBone('Spine', 0, 0.1 * H, 0, hips);
+  const chest = mkBone('Spine2', 0, 0.14 * H, 0, spine);
+  const head = mkBone('Head', 0, 0.14 * H, 0, chest);
+
+  const lArm = mkBone('LeftArm', 0.105 * H, 0.045 * H, 0, chest);
+  const lFore = mkBone('LeftForeArm', 0.125 * H, -0.095 * H, 0, lArm);
+  const lHand = mkBone('LeftHand', 0.105 * H, -0.085 * H, 0, lFore);
+
+  const rArm = mkBone('RightArm', -0.105 * H, 0.045 * H, 0, chest);
+  const rFore = mkBone('RightForeArm', -0.125 * H, -0.095 * H, 0, rArm);
+  const rHand = mkBone('RightHand', -0.105 * H, -0.085 * H, 0, rFore);
+
+  const lThigh = mkBone('LeftUpLeg', 0.065 * H, -0.03 * H, 0, hips);
+  const lCalf = mkBone('LeftLeg', 0, -0.22 * H, 0, lThigh);
+  const lFoot = mkBone('LeftFoot', 0, -0.22 * H, 0, lCalf);
+
+  const rThigh = mkBone('RightUpLeg', -0.065 * H, -0.03 * H, 0, hips);
+  const rCalf = mkBone('RightLeg', 0, -0.22 * H, 0, rThigh);
+  const rFoot = mkBone('RightFoot', 0, -0.22 * H, 0, rCalf);
+
+  const bones = [
+    hips, spine, chest, head,
+    lArm, lFore, lHand,
+    rArm, rFore, rHand,
+    lThigh, lCalf, lFoot,
+    rThigh, rCalf, rFoot,
+  ];
+  // Bone indices: 0 hips, 1 spine, 2 chest, 3 head, 4 lArm, 5 lFore, 6 lHand,
+  // 7 rArm, 8 rFore, 9 rHand, 10 lThigh, 11 lCalf, 12 lFoot, 13 rThigh, 14 rCalf, 15 rFoot
+
+  wrapper.updateMatrixWorld(true);
+  const wrapperInv = new THREE.Matrix4().copy(wrapper.matrixWorld).invert();
+
+  const riggedGroup = new THREE.Group();
+  riggedGroup.add(hips);
+  hips.updateMatrixWorld(true);
+  const skeleton = new THREE.Skeleton(bones);
+
+  for (const srcMesh of staticMeshes) {
+    const geo = srcMesh.geometry.clone();
+    const toLocal = new THREE.Matrix4().multiplyMatrices(wrapperInv, srcMesh.matrixWorld);
+    geo.applyMatrix4(toLocal);
+
+    const pos = geo.attributes.position;
+    const count = pos.count;
+    const skinIndices = new Uint16Array(count * 4);
+    const skinWeights = new Float32Array(count * 4);
+
+    for (let i = 0; i < count; i++) {
+      const vx = pos.getX(i);
+      const vy = pos.getY(i);
+      const absX = Math.abs(vx);
+
+      let b0 = 0;
+      let b1 = 0;
+      let w0 = 1;
+      let w1 = 0;
+
+      if (vy >= 0.85 * H) {
+        b0 = 3; // Head
+        if (vy < 0.88 * H) {
+          b1 = 2; // Chest blend at neck
+          w0 = (vy - 0.85 * H) / (0.03 * H);
+          w1 = 1 - w0;
+        }
+      } else if (vy >= 0.56 * H && absX >= 0.105 * H) {
+        // Left (+X) vs Right (-X) arm
+        const isLeft = vx > 0;
+        if (absX < 0.22 * H) {
+          b0 = isLeft ? 4 : 7; // UpperArm
+          b1 = 2; // Chest shoulder blend
+          const t = Math.min(1, (absX - 0.105 * H) / (0.05 * H));
+          w0 = 0.4 + 0.6 * t;
+          w1 = 1 - w0;
+        } else if (absX < 0.33 * H) {
+          b0 = isLeft ? 5 : 8; // ForeArm
+          b1 = isLeft ? 4 : 7;
+          w0 = 0.85;
+          w1 = 0.15;
+        } else {
+          b0 = isLeft ? 6 : 9; // Hand
+          b1 = isLeft ? 5 : 8;
+          w0 = 0.88;
+          w1 = 0.12;
+        }
+      } else if (vy >= 0.51 * H) {
+        // Torso (hips -> spine -> chest)
+        if (vy >= 0.72 * H) {
+          b0 = 2;
+          b1 = 1;
+          w0 = 0.85;
+          w1 = 0.15;
+        } else if (vy >= 0.60 * H) {
+          b0 = 1;
+          b1 = 2;
+          w0 = 0.75;
+          w1 = 0.25;
+        } else {
+          b0 = 0;
+          b1 = 1;
+          w0 = 0.7;
+          w1 = 0.3;
+        }
+      } else {
+        // Legs: Left (+X) vs Right (-X)
+        const isLeft = vx >= 0;
+        if (vy >= 0.28 * H) {
+          b0 = isLeft ? 10 : 13; // Thigh
+          b1 = vy > 0.46 * H ? 0 : isLeft ? 11 : 14;
+          w0 = vy > 0.46 * H ? 0.75 : 0.9;
+          w1 = 1 - w0;
+        } else if (vy >= 0.08 * H) {
+          b0 = isLeft ? 11 : 14; // Calf
+          b1 = isLeft ? 10 : 13;
+          w0 = 0.88;
+          w1 = 0.12;
+        } else {
+          b0 = isLeft ? 12 : 15; // Foot
+          b1 = isLeft ? 11 : 14;
+          w0 = 0.88;
+          w1 = 0.12;
+        }
+      }
+
+      const o = i * 4;
+      skinIndices[o] = b0;
+      skinIndices[o + 1] = b1;
+      skinWeights[o] = w0;
+      skinWeights[o + 1] = w1;
+    }
+
+    geo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(skinIndices, 4));
+    geo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(skinWeights, 4));
+
+    const skinned = new THREE.SkinnedMesh(geo, srcMesh.material);
+    skinned.castShadow = enableShadows;
+    skinned.receiveShadow = enableShadows;
+    skinned.bind(skeleton);
+    riggedGroup.add(skinned);
+  }
+
+  wrapper.clear();
+  wrapper.add(riggedGroup);
 }
 
 /**

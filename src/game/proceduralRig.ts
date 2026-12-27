@@ -667,6 +667,108 @@ function aimHeroLimbs(
     return true;
   }
 
+  if (slotId === 'vision') {
+    // Same hover leg pose as Iron Man
+    applyIronManHoverLegs(rig, 0.55);
+
+    if (!inArena) {
+      const bob = Math.sin(time * 2.0) * 0.035;
+      applyBoneDelta(rig.bones.spine, 0.02 + bob, 0, 0, 0.45);
+      applyBoneDelta(rig.bones.chest, 0.02, 0, 0, 0.45);
+      applyBoneDelta(rig.bones.head, -0.02, 0, 0, 0.45);
+      aimBoneDir(rig, rig.bones.leftUpperArm, 0.34, -0.86, 0.22, 0.45);
+      aimBoneDir(rig, rig.bones.leftForeArm, -0.18, -0.45, 0.78, 0.45);
+      aimBoneDir(rig, rig.bones.rightUpperArm, -0.34, -0.86, 0.22, 0.45);
+      aimBoneDir(rig, rig.bones.rightForeArm, 0.18, -0.45, 0.78, 0.45);
+      return true;
+    }
+
+    if (dodging) {
+      applyBoneDelta(rig.bones.spine, 0.22, 0, 0, 0.65);
+      applyBoneDelta(rig.bones.chest, 0.14, 0, 0, 0.65);
+      aimBoneDir(rig, rig.bones.leftUpperArm, 0.32, -0.52, -0.78, 0.72);
+      aimBoneDir(rig, rig.bones.leftForeArm, 0.24, -0.52, -0.8, 0.72);
+      aimBoneDir(rig, rig.bones.rightUpperArm, -0.32, -0.52, -0.78, 0.72);
+      aimBoneDir(rig, rig.bones.rightForeArm, -0.24, -0.52, -0.8, 0.72);
+      return true;
+    }
+
+    // 3-hit Mind Stone Head Beam combo: hands & head focus (not palm repulsors)
+    if (attackTimer > 0 && actionKind === 'primary') {
+      if (comboStep === 1) {
+        // Focus 1: Head & torso snap forward; both arms sweep back & open in levitation focus
+        applyBoneDelta(rig.bones.spine, 0.12, 0, 0, 0.8);
+        applyBoneDelta(rig.bones.chest, 0.1, 0, 0, 0.8);
+        applyBoneDelta(rig.bones.head, -0.06, 0, 0, 0.85);
+        aimBoneDir(rig, rig.bones.leftUpperArm, 0.62, -0.42, -0.56, 0.84);
+        aimBoneDir(rig, rig.bones.leftForeArm, 0.44, -0.28, -0.72, 0.84);
+        aimBoneDir(rig, rig.bones.rightUpperArm, -0.62, -0.42, -0.56, 0.84);
+        aimBoneDir(rig, rig.bones.rightForeArm, -0.44, -0.28, -0.72, 0.84);
+      } else if (comboStep === 2) {
+        // Focus 2: Right hand channels near temple/chest; left arm balances out
+        applyBoneDelta(rig.bones.spine, 0.1, -0.14, 0, 0.8);
+        applyBoneDelta(rig.bones.chest, 0.08, -0.18, 0, 0.82);
+        applyBoneDelta(rig.bones.head, -0.04, 0.16, 0, 0.85);
+        aimBoneDir(rig, rig.bones.rightUpperArm, -0.32, 0.24, 0.82, 0.88);
+        aimBoneDir(rig, rig.bones.rightForeArm, 0.42, 0.72, 0.44, 0.9);
+        aimBoneDir(rig, rig.bones.leftUpperArm, 0.68, -0.35, -0.42, 0.8);
+        aimBoneDir(rig, rig.bones.leftForeArm, 0.46, -0.18, -0.68, 0.8);
+      } else {
+        // Focus 3: Solar Mind Finisher — cruciform wide-open arms + forward head beam surge
+        applyBoneDelta(rig.bones.spine, -0.08, 0, 0, 0.82);
+        applyBoneDelta(rig.bones.chest, -0.06, 0, 0, 0.82);
+        applyBoneDelta(rig.bones.head, 0.12, 0, 0, 0.88);
+        aimBoneDir(rig, rig.bones.leftUpperArm, 0.92, 0.24, -0.18, 0.9);
+        aimBoneDir(rig, rig.bones.leftForeArm, 0.88, 0.3, 0.16, 0.9);
+        aimBoneDir(rig, rig.bones.rightUpperArm, -0.92, 0.24, -0.18, 0.9);
+        aimBoneDir(rig, rig.bones.rightForeArm, -0.88, 0.3, 0.16, 0.9);
+      }
+      return true;
+    }
+
+    // Solar Boomerang Charge: Superman-style forward fist charge
+    if (attackTimer > 0 && (actionKind === 'throw' || actionKind === 'secondary')) {
+      applyBoneDelta(rig.bones.spine, 0.28, 0.12, 0, 0.84);
+      applyBoneDelta(rig.bones.chest, 0.18, 0.16, 0, 0.84);
+      applyBoneDelta(rig.bones.head, -0.24, -0.12, 0, 0.85);
+      aimBoneDir(rig, rig.bones.rightUpperArm, -0.06, 0.18, 0.98, 0.92);
+      aimBoneDir(rig, rig.bones.rightForeArm, -0.02, 0.16, 0.98, 0.94);
+      aimBoneDir(rig, rig.bones.leftUpperArm, 0.36, -0.58, -0.7, 0.82);
+      aimBoneDir(rig, rig.bones.leftForeArm, 0.24, -0.48, -0.82, 0.82);
+      return true;
+    }
+
+    // Phase-Through Rush: aerodynamic intangible pass-through pose
+    if (attackTimer > 0 && actionKind === 'special') {
+      applyBoneDelta(rig.bones.spine, 0.32, 0, 0, 0.85);
+      applyBoneDelta(rig.bones.chest, 0.2, 0, 0, 0.85);
+      applyBoneDelta(rig.bones.head, -0.26, 0, 0, 0.85);
+      aimBoneDir(rig, rig.bones.leftUpperArm, 0.28, -0.46, -0.84, 0.88);
+      aimBoneDir(rig, rig.bones.leftForeArm, 0.18, -0.38, -0.9, 0.88);
+      aimBoneDir(rig, rig.bones.rightUpperArm, -0.28, -0.46, -0.84, 0.88);
+      aimBoneDir(rig, rig.bones.rightForeArm, -0.18, -0.38, -0.9, 0.88);
+      return true;
+    }
+
+    // Hover idle / flight movement
+    const bob = Math.sin(time * 2.2) * 0.04;
+    applyBoneDelta(rig.bones.spine, moving ? 0.16 : 0.02 + bob, 0, 0, 0.52);
+    applyBoneDelta(rig.bones.chest, moving ? 0.1 : 0.02, 0, 0, 0.52);
+    applyBoneDelta(rig.bones.head, moving ? -0.14 : -0.02, 0, 0, 0.52);
+    if (moving) {
+      aimBoneDir(rig, rig.bones.leftUpperArm, 0.36, -0.72, -0.56, 0.58);
+      aimBoneDir(rig, rig.bones.leftForeArm, 0.28, -0.6, -0.7, 0.58);
+      aimBoneDir(rig, rig.bones.rightUpperArm, -0.36, -0.72, -0.56, 0.58);
+      aimBoneDir(rig, rig.bones.rightForeArm, -0.28, -0.6, -0.7, 0.58);
+    } else {
+      aimBoneDir(rig, rig.bones.leftUpperArm, 0.34, -0.82 + bob, 0.26, 0.48);
+      aimBoneDir(rig, rig.bones.leftForeArm, -0.16, -0.36 + bob, 0.84, 0.48);
+      aimBoneDir(rig, rig.bones.rightUpperArm, -0.34, -0.82 - bob, 0.26, 0.48);
+      aimBoneDir(rig, rig.bones.rightForeArm, 0.16, -0.36 - bob, 0.84, 0.48);
+    }
+    return true;
+  }
+
   return false;
 }
 
@@ -695,9 +797,11 @@ export function updateProceduralCharacterPose(
   let targetBodyRoll = 0;
   let targetBodyZ = 0;
 
+  const isHoverHero = slotId === 'ironman' || slotId === 'vision';
+
   if (dodging) {
     targetBodyPitch = 0.42;
-    targetBodyY = slotId === 'ironman' ? 0.5 : 0.14;
+    targetBodyY = isHoverHero ? 0.5 : 0.14;
     targetBodyZ = 0.25;
   } else if (blocking) {
     targetBodyY = -0.05;
@@ -765,6 +869,9 @@ export function updateProceduralCharacterPose(
         targetBodyY = 0.42 + Math.sin(p * Math.PI) * 0.2;
         targetBodyPitch = -0.1 * Math.sin(p * Math.PI);
         targetBodyZ = -0.18 * Math.sin(p * Math.PI);
+      } else if (slotId === 'vision') {
+        targetBodyY = 0.48 + Math.sin(p * Math.PI) * 0.18;
+        targetBodyPitch = 0.28 * Math.sin(p * Math.PI);
       } else if (p < 0.42) {
         const w = p / 0.42;
         targetBodyY = Math.sin(w * Math.PI * 0.5) * 0.78;
@@ -809,15 +916,15 @@ export function updateProceduralCharacterPose(
     }
   } else if (moving) {
     targetBodyY =
-      slotId === 'ironman' && !hasEmbeddedAnim
+      isHoverHero && !hasEmbeddedAnim
         ? 0.42 + Math.sin(time * 4.2) * 0.1
         : slotId === 'doom'
           ? 0.22 + Math.sin(time * 3.2) * 0.08
           : Math.abs(Math.sin(cycle)) * 0.09 * speedScale;
-    targetBodyPitch = slotId === 'ironman' && !hasEmbeddedAnim ? 0.22 : slotId === 'doom' ? 0.15 : 0.11;
+    targetBodyPitch = isHoverHero && !hasEmbeddedAnim ? 0.22 : slotId === 'doom' ? 0.15 : 0.11;
     targetBodyRoll = Math.sin(cycle) * (slotId === 'doom' ? 0.05 : 0.035);
-  } else if (slotId === 'ironman' && !hasEmbeddedAnim) {
-    // Iron Man hovers cleanly off the arena floor with gentle thruster bob!
+  } else if (isHoverHero && !hasEmbeddedAnim) {
+    // Hover heroes float cleanly off the arena floor with gentle thruster/levitation bob!
     targetBodyY = 0.36 + Math.sin(time * 2.4) * 0.09;
     targetBodyYaw = Math.sin(time * 0.85) * 0.06;
     targetBodyRoll = Math.sin(time * 1.4) * 0.03;
@@ -841,8 +948,8 @@ export function updateProceduralCharacterPose(
   // Skip overriding bones when a model already plays real embedded combat/idle animations
   if (!rig || rig.boneCount === 0 || hasEmbeddedAnim) return;
 
-  // Use exact vector-aimed IK-like bone orientation for our 3 custom heroes!
-  if (!isBoss && (slotId === 'ironman' || slotId === 'captain' || slotId === 'thor')) {
+  // Use exact vector-aimed IK-like bone orientation for our custom heroes!
+  if (!isBoss && (slotId === 'ironman' || slotId === 'captain' || slotId === 'thor' || slotId === 'vision')) {
     if (aimHeroLimbs(rig, slotId, pose, p)) {
       return;
     }

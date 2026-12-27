@@ -10,7 +10,7 @@ import {
   Zap,
 } from 'lucide-react';
 import {
-  HERO_SLOTS,
+  PRACTICE_HERO_SLOTS,
   SPECIAL_SLOTS,
   VILLAIN_SLOTS,
   getSlotDisplayName,
@@ -85,13 +85,15 @@ export function PracticeOverlay({
   const targetName = getSlotDisplayName(snap.practiceTargetSlot);
   const hasAltSkin =
     snap.selectedHero === 'thor' || snap.customAltSlots.includes(snap.selectedHero);
-  const canThrowWeapon = snap.selectedHero === 'captain' || snap.selectedHero === 'thor';
+  const canThrowWeapon = snap.selectedHero === 'captain' || snap.selectedHero === 'thor' || snap.selectedHero === 'vision';
   const throwLabel =
     snap.selectedHero === 'captain'
       ? 'Throw Shield'
-      : snap.practiceHeroVariant === 'alt'
-        ? 'Throw Stormbreaker'
-        : 'Throw Hammer';
+      : snap.selectedHero === 'vision'
+        ? 'Solar Boomerang'
+        : snap.practiceHeroVariant === 'alt'
+          ? 'Throw Stormbreaker'
+          : 'Throw Hammer';
   const showComboCard = snap.comboCount > 0 || snap.comboHistory.length > 0;
 
   return (
@@ -196,7 +198,7 @@ export function PracticeOverlay({
                 <span className="mr-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                   Hero
                 </span>
-                {HERO_SLOTS.map((heroId) => {
+                {PRACTICE_HERO_SLOTS.map((heroId) => {
                   const active = snap.selectedHero === heroId;
                   return (
                     <button

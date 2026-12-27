@@ -43,6 +43,7 @@ export default defineConfig(() => {
             'ironman',
             'captain',
             'thor',
+            'vision',
             'loki',
             'ultron',
             'thanos',
