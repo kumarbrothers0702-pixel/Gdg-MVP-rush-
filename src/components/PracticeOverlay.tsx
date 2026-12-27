@@ -328,9 +328,8 @@ export function PracticeOverlay({
               </div>
 
               <span className="text-[11px] text-slate-400">
-                WASD move · Mouse aim · LMB 3-hit combo ·{' '}
-                {canThrowWeapon ? 'Double-click LMB / RMB throw · ' : 'RMB secondary · '}
-                {snap.practiceComboView ? 'Drag to orbit · ' : ''}Space dodge · Q special
+                WASD move · LMB / R-Shift combo · 1 / L-Shift RMB · 2 2xLMB · 3/Q special · 4/E coop ·{' '}
+                {snap.practiceComboView ? 'Drag to orbit · ' : ''}Space dodge
               </span>
             </div>
           </div>

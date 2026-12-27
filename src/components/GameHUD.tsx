@@ -405,6 +405,16 @@ export function GameHUD({
         <div className="pointer-events-auto flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-[rgba(10,14,22,0.88)] p-1.5">
           {snap.abilities.map((ab, idx) => {
             const actionMap = ['primary', 'secondary', 'dodge', 'special', 'coop'] as const;
+            const keyLabel =
+              ab.key === 'RMB'
+                ? 'RMB / 1'
+                : ab.key === 'Q'
+                  ? 'Q / 3'
+                  : ab.key === 'E'
+                    ? 'E / 4'
+                    : ab.key === 'LMB'
+                      ? 'LMB / 2'
+                      : ab.key;
             const highlightCoop = snap.stage === 'doom' && ab.key === 'E' && snap.resonanceActive;
             return (
               <button
@@ -420,7 +430,7 @@ export function GameHUD({
                 }`}
               >
                 <span className="font-mono-num text-[10px] font-semibold text-amber-400 leading-none">
-                  {ab.key}
+                  {keyLabel}
                 </span>
                 <span className="mt-1 text-[11px] font-medium truncate max-w-[84px]">
                   {ab.name}

@@ -595,7 +595,12 @@ export class AvengersRushEngine {
   };
 
   private handleKeyDown = (e: KeyboardEvent): void => {
-    if (e.repeat && ['Space', 'KeyQ', 'KeyE', 'Escape', 'KeyP'].includes(e.code)) return;
+    if (
+      e.repeat &&
+      ['Space', 'KeyQ', 'KeyE', 'Digit1', 'Digit2', 'Digit3', 'Digit4', 'ShiftLeft', 'ShiftRight', 'Escape', 'KeyP'].includes(e.code)
+    ) {
+      return;
+    }
     this.audio.unlock();
     this.keys.add(e.code);
 
@@ -607,16 +612,47 @@ export class AvengersRushEngine {
       if (e.code === 'Space') {
         e.preventDefault();
         this.tryPlayerDodge();
-      } else if (e.code === 'KeyQ') {
+      } else if (e.code === 'Digit1') {
+        // 1 -> Right click action
+        if (this.selectedHero === 'thor' || this.selectedHero === 'vision') {
+          this.tryPlayerBoomerangThrow();
+        } else {
+          this.tryPlayerSecondary();
+        }
+      } else if (e.code === 'Digit2') {
+        // 2 -> Double click action
+        if (this.selectedHero === 'captain' || this.selectedHero === 'thor' || this.selectedHero === 'vision') {
+          this.tryPlayerBoomerangThrow();
+        } else {
+          this.tryPlayerPrimary();
+        }
+      } else if (e.code === 'KeyQ' || e.code === 'Digit3') {
+        // 3 -> Q (Special)
         this.tryPlayerSpecial();
-      } else if (e.code === 'KeyE' && this.phase === 'playing') {
+      } else if ((e.code === 'KeyE' || e.code === 'Digit4') && this.phase === 'playing') {
+        // 4 -> E (Dual Resonance)
         this.tryPlayerCoop();
+      } else if (e.code === 'ShiftLeft') {
+        // Left Shift -> Right click action
+        if (this.selectedHero === 'captain') {
+          this.playerBlockHeld = true;
+        } else if (this.selectedHero === 'thor' || this.selectedHero === 'vision') {
+          this.tryPlayerBoomerangThrow();
+        } else {
+          this.tryPlayerSecondary();
+        }
+      } else if (e.code === 'ShiftRight') {
+        // Right Shift -> Left click action
+        this.tryPlayerPrimary();
       }
     }
   };
 
   private handleKeyUp = (e: KeyboardEvent): void => {
     this.keys.delete(e.code);
+    if (e.code === 'ShiftLeft') {
+      this.playerBlockHeld = false;
+    }
   };
 
   private handlePointerMove = (e: PointerEvent): void => {
