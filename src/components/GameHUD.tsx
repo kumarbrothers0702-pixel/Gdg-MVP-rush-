@@ -8,6 +8,7 @@ interface GameHUDProps {
   onChangeHero: () => void;
   onToggleMute: () => void;
   onTouchAction: (action: 'primary' | 'secondary' | 'dodge' | 'special' | 'coop') => void;
+  onSkipIntro?: () => void;
 }
 
 function formatClock(sec: number): string {
@@ -24,6 +25,7 @@ export function GameHUD({
   onChangeHero,
   onToggleMute,
   onTouchAction,
+  onSkipIntro,
 }: GameHUDProps) {
   const playerHpPct = Math.max(0, Math.min(100, (snap.playerHp / Math.max(1, snap.playerMaxHp)) * 100));
   const resPct = Math.max(0, Math.min(100, (snap.playerResource / Math.max(1, snap.playerMaxResource)) * 100));
@@ -204,19 +206,148 @@ export function GameHUD({
         </div>
       </div>
 
-      {/* Center cinematic intro / fracture callout */}
-      {(snap.phase === 'intro' || snap.phase === 'fracture') && (
-        <div className="mx-auto my-auto text-center rounded-lg border border-slate-700/70 bg-[rgba(8,12,20,0.84)] px-8 py-5 max-w-md">
-          <div className="text-xs font-medium tracking-[0.2em] text-amber-400">
-            {snap.phase === 'fracture' ? 'Multiverse Fracture' : `Encounter ${snap.stageIndex + 1} of 4`}
+      {/* 3-Second Villain Defeated Transition Page */}
+      {snap.phase === 'defeated' && (
+        <div className="pointer-events-auto mx-auto my-auto w-full max-w-md rounded-xl border border-emerald-500/60 bg-[rgba(8,12,20,0.92)] px-8 py-6 text-center shadow-2xl">
+          <div className="text-xs font-semibold uppercase tracking-[0.24em] text-emerald-400">
+            Stage {snap.stageIndex + 1} Cleared
           </div>
-          <h2 className="font-display text-3xl md:text-4xl font-bold text-white mt-1">
-            {snap.introTitle}
+          <h2 className="font-display mt-2 text-3xl md:text-4xl font-bold uppercase tracking-wide text-white">
+            {snap.bossName} Defeated
           </h2>
-          <p className="text-sm text-slate-300 mt-1">{snap.introSubtitle}</p>
-          <p className="text-xs text-slate-400 mt-3">{snap.introHint}</p>
+          <p className="mt-2 text-xs text-slate-300">
+            {snap.stageIndex < 3
+              ? 'Preparing next encounter...'
+              : 'All four villains vanquished!'}
+          </p>
+          <div className="mt-5 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+            <div
+              className="h-full bg-emerald-400 transition-[width] duration-75"
+              style={{ width: `${Math.min(100, snap.defeatedProgress * 100)}%` }}
+            />
+          </div>
         </div>
       )}
+
+      {/* Split Villain Intro Slide: Text Build-up (Left) + Slider Portrait (Right) */}
+      {(snap.phase === 'intro' || snap.phase === 'fracture') && (() => {
+        const p = snap.introProgress;
+        const headerOpacity = Math.min(1, Math.max(0, (p - 0.05) / 0.16));
+        const descWords = snap.introDescription ? snap.introDescription.split(' ') : [];
+        const descProgress = Math.min(1, Math.max(0, (p - 0.22) / 0.45));
+        const visibleWordCount = Math.ceil(descWords.length * descProgress);
+        const taglineOpacity = Math.min(1, Math.max(0, (p - 0.65) / 0.18));
+        const hintOpacity = Math.min(1, Math.max(0, (p - 0.78) / 0.16));
+        const imgSlide = Math.min(1, Math.max(0, (p - 0.04) / 0.28));
+        const imgTranslateX = (1 - imgSlide) * 64;
+
+        return (
+          <div className="pointer-events-auto mx-auto my-auto w-full max-w-4xl overflow-hidden rounded-xl border border-slate-700/80 bg-[rgba(8,12,20,0.93)] shadow-2xl">
+            <div className="grid grid-cols-1 md:grid-cols-12 items-stretch">
+              {/* Left: Progressive Villain Text Build-Up */}
+              <div className="md:col-span-7 flex flex-col justify-between p-6 md:p-8">
+                <div>
+                  <div
+                    className="flex items-center gap-2.5 transition-opacity duration-200"
+                    style={{ opacity: headerOpacity }}
+                  >
+                    <span
+                      className="inline-block h-2.5 w-2.5 rounded-full"
+                      style={{ backgroundColor: snap.bossAccentHex }}
+                    />
+                    <span className="text-xs font-semibold uppercase tracking-[0.22em] text-amber-400">
+                      {snap.phase === 'fracture'
+                        ? 'Multiverse Fracture · Final Boss'
+                        : `Encounter ${snap.stageIndex + 1} of 4`}
+                    </span>
+                  </div>
+
+                  <h2
+                    className="font-display mt-3 text-2xl md:text-3xl font-bold tracking-wide text-white"
+                    style={{
+                      opacity: headerOpacity,
+                      transform: `translateY(${(1 - headerOpacity) * 10}px)`,
+                    }}
+                  >
+                    {snap.introTitle}
+                  </h2>
+
+                  <p
+                    className="mt-1 text-xs font-medium uppercase tracking-wider text-slate-400"
+                    style={{ opacity: headerOpacity }}
+                  >
+                    {snap.introSubtitle}
+                  </p>
+
+                  {/* Word-by-word build-up of villain description */}
+                  <p className="mt-4 min-h-[4.5rem] text-sm md:text-base leading-relaxed text-slate-200">
+                    {descWords.slice(0, visibleWordCount).join(' ')}
+                    {descProgress > 0 && descProgress < 1 && (
+                      <span className="ml-1 inline-block h-4 w-0.5 animate-pulse bg-amber-400 align-middle" />
+                    )}
+                  </p>
+
+                  {snap.introTagline && (
+                    <div
+                      className="mt-4 border-l-2 pl-3.5 text-base md:text-lg font-semibold italic text-amber-300"
+                      style={{
+                        opacity: taglineOpacity,
+                        borderColor: snap.bossAccentHex,
+                        transform: `translateX(${(1 - taglineOpacity) * -12}px)`,
+                      }}
+                    >
+                      “{snap.introTagline}”
+                    </div>
+                  )}
+                </div>
+
+                <div className="mt-6 flex items-center justify-between gap-4 border-t border-slate-800/90 pt-4">
+                  <p className="text-xs text-slate-400" style={{ opacity: hintOpacity }}>
+                    {snap.introHint}
+                  </p>
+                  {onSkipIntro && (
+                    <button
+                      type="button"
+                      onClick={onSkipIntro}
+                      className="shrink-0 rounded-md border border-slate-600/80 bg-slate-800/80 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:border-amber-400 hover:text-white"
+                    >
+                      Fight Now
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Right: Slider Villain Portrait */}
+              {snap.introImageUrl ? (
+                <div className="md:col-span-5 relative min-h-[240px] md:min-h-[340px] overflow-hidden bg-slate-950">
+                  <img
+                    src={snap.introImageUrl}
+                    alt={snap.bossName}
+                    className="h-full w-full object-cover object-top"
+                    style={{
+                      opacity: imgSlide,
+                      transform: `translateX(${imgTranslateX}px) scale(${1.02 + p * 0.05})`,
+                    }}
+                  />
+                  <div
+                    className="pointer-events-none absolute inset-0"
+                    style={{
+                      background:
+                        'linear-gradient(90deg, rgba(8,12,20,0.95) 0%, rgba(8,12,20,0.25) 35%, rgba(8,12,20,0.05) 100%)',
+                    }}
+                  />
+                </div>
+              ) : (
+                <div className="md:col-span-5 flex items-center justify-center bg-slate-900/80 p-6 text-center">
+                  <span className="font-display text-2xl font-bold text-slate-200">
+                    {snap.bossName}
+                  </span>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Pause modal */}
       {snap.phase === 'paused' && (

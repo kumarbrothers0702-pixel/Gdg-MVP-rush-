@@ -220,6 +220,7 @@ export default function App() {
         (snap.phase === 'playing' ||
           snap.phase === 'intro' ||
           snap.phase === 'fracture' ||
+          snap.phase === 'defeated' ||
           snap.phase === 'paused') && (
           <GameHUD
             snap={snap}
@@ -228,6 +229,7 @@ export default function App() {
             onChangeHero={handleChangeHero}
             onToggleMute={handleToggleMute}
             onTouchAction={handleTouchAction}
+            onSkipIntro={() => engineRef.current?.skipIntroSlide()}
           />
         )}
 

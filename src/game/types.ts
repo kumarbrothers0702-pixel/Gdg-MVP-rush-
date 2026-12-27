@@ -20,6 +20,7 @@ export type GamePhase =
   | 'playing'
   | 'intro'
   | 'fracture'
+  | 'defeated'
   | 'paused'
   | 'victory'
   | 'defeat';
@@ -103,6 +104,10 @@ export interface VillainDefinition {
   introLine: string;
   mechanicHint: string;
   targetSeconds: number;
+  slideTitle: string;
+  slideDescription: string;
+  slideTagline: string;
+  slideImageUrl: string;
 }
 
 export interface NoveltyConfig {
@@ -257,6 +262,11 @@ export interface GameUISnapshot {
   introTitle: string;
   introSubtitle: string;
   introHint: string;
+  introDescription: string;
+  introTagline: string;
+  introImageUrl: string;
+  introProgress: number;
+  defeatedProgress: number;
   tutorialText: string;
   tutorialVisible: boolean;
   // Companion (strictly null/inactive before Doom)

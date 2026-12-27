@@ -16,6 +16,10 @@ export const VILLAINS: Record<StageId, VillainDefinition> = {
     introLine: 'Spot the real Loki through his emerald illusions.',
     mechanicHint: 'Illusions shatter in one hit. The real Loki glows subtly gold.',
     targetSeconds: 45,
+    slideTitle: '1. LOKI — THE GOD OF MISCHIEF',
+    slideDescription: 'A master of deception and dark magic, commanding an invading army with ambition that threatens entire civilizations.',
+    slideTagline: 'Your world. His kingdom.',
+    slideImageUrl: '/assets/villains/loki.jpg',
   },
   ultron: {
     id: 'ultron',
@@ -32,6 +36,10 @@ export const VILLAINS: Record<StageId, VillainDefinition> = {
     introLine: 'Break his drone network and overload his kinetic barrier.',
     mechanicHint: 'Destroying drones weakens Ultron’s shield. Heavy Q strikes crack it fast.',
     targetSeconds: 55,
+    slideTitle: '2. ULTRON — THE AGE OF EXTINCTION',
+    slideDescription: 'An artificial intelligence turned merciless conqueror, determined to eliminate humanity in pursuit of his perfect world.',
+    slideTagline: 'Humanity is the error.',
+    slideImageUrl: '/assets/villains/ultron.webp',
   },
   thanos: {
     id: 'thanos',
@@ -48,6 +56,10 @@ export const VILLAINS: Record<StageId, VillainDefinition> = {
     introLine: 'Read the Gauntlet telegraphs and dodge every shockwave.',
     mechanicHint: 'Power Slam expands in a ring — dash through or stay outside.',
     targetSeconds: 65,
+    slideTitle: '3. THANOS — THE MAD TITAN',
+    slideDescription: 'A ruthless cosmic warlord whose unimaginable power threatens the balance of existence itself.',
+    slideTagline: 'Destiny has arrived.',
+    slideImageUrl: '/assets/villains/thanos.jpg',
   },
   doom: {
     id: 'doom',
@@ -64,5 +76,9 @@ export const VILLAINS: Record<StageId, VillainDefinition> = {
     introLine: 'Multiverse armor deflects solo strikes. Coordinate Dual Resonance.',
     mechanicHint: 'Disable arcane pylons or press E when your AI ally opens Resonance.',
     targetSeconds: 90,
+    slideTitle: '4. DOCTOR DOOM — THE LAST SOVEREIGN',
+    slideDescription: 'A supreme master of science and sorcery, seeking absolute dominion over every realm and reality.',
+    slideTagline: 'All realities shall bow.',
+    slideImageUrl: '/assets/villains/doom.jpg',
   },
 };

@@ -219,7 +219,10 @@ export class AvengersRushEngine {
   private heroPowerupDamageMult = 1.0;
   private matchElapsed = 0;
   private introTimer = 0;
+  private introDuration = 4.6;
   private fractureTimer = 0;
+  private defeatedTimer = 0;
+  private defeatedStage: StageId = 'loki';
   private hitStopTimer = 0;
   private shakeStrength = 0;
   private simTime = 0;
@@ -1708,13 +1711,27 @@ export class AvengersRushEngine {
 
     if (withFracture) {
       this.phase = 'fracture';
-      this.fractureTimer = 2.4;
+      this.introDuration = 4.6;
+      this.fractureTimer = 4.6;
       this.audio.companionArrival();
     } else {
       this.phase = 'intro';
-      this.introTimer = stage === 'loki' ? 1.8 : 1.75;
+      this.introDuration = 4.6;
+      this.introTimer = 4.6;
     }
     this.showBanner(v.introLine, stage === 'doom' ? 'coop' : 'neutral', 3.4);
+  }
+
+  public skipIntroSlide(): void {
+    if (this.phase === 'intro' || this.phase === 'fracture') {
+      this.introTimer = 0;
+      this.fractureTimer = 0;
+      this.phase = 'playing';
+      if (this.stage === 'doom') {
+        this.showBanner('AI Ally Arrived! Break green pylons & press E for Dual Resonance.', 'coop', 4.0);
+      }
+      this.emitSnapshot(true);
+    }
   }
 
   private spawnCompanionForDoom(): void {
@@ -2787,17 +2804,11 @@ export class AvengersRushEngine {
     const idx = STAGE_ORDER.indexOf(this.stage);
     this.stagesCleared = Math.max(this.stagesCleared, idx + 1);
 
-    if (this.stage === 'loki') {
-      this.beginStage('ultron', false);
-    } else if (this.stage === 'ultron') {
-      this.beginStage('thanos', false);
-    } else if (this.stage === 'thanos') {
-      // Transition to Doctor Doom with Multiverse Fracture cinematic + AI companion arrival!
-      this.beginStage('doom', true);
-    } else {
-      // VICTORY!
-      this.finishMatch('victory', 'none');
-    }
+    // Show 3-second "[Villain] Defeated" card before next villain slide (or victory after Doom)
+    this.phase = 'defeated';
+    this.defeatedTimer = 3.0;
+    this.defeatedStage = this.stage;
+    this.emitSnapshot(true);
   }
 
   private damagePlayer(amount: number): void {
@@ -3005,8 +3016,22 @@ export class AvengersRushEngine {
       if (this.viewerMixer && this.viewerPlaying) {
         this.viewerMixer.update(dt);
       }
+    } else if (this.phase === 'defeated') {
+      this.defeatedTimer -= dt;
+      this.updateCombatCamera(dt);
+      this.vfx.update(dt * 0.65);
+      if (this.defeatedTimer <= 0) {
+        if (this.defeatedStage === 'loki') {
+          this.beginStage('ultron', false);
+        } else if (this.defeatedStage === 'ultron') {
+          this.beginStage('thanos', false);
+        } else if (this.defeatedStage === 'thanos') {
+          this.beginStage('doom', true);
+        } else {
+          this.finishMatch('victory', 'none');
+        }
+      }
     } else if (this.phase === 'intro') {
-      this.matchElapsed += dt;
       this.introTimer -= dt;
       this.updateIntroCamera(dt);
       this.vfx.update(dt);
@@ -3015,7 +3040,6 @@ export class AvengersRushEngine {
         this.emitSnapshot(true);
       }
     } else if (this.phase === 'fracture') {
-      this.matchElapsed += dt;
       this.fractureTimer -= dt;
       this.updateFractureCamera(dt);
       this.vfx.update(dt);
@@ -4491,7 +4515,7 @@ export class AvengersRushEngine {
             ? 'Ragnarok: Hela'
             : this.activeSpecialBoss === 'surtur'
               ? 'Ragnarok: Surtur'
-              : villain.name,
+              : villain.slideTitle,
       introSubtitle:
         this.activeSpecialBoss === 'gojira'
           ? 'Storm-Flooded Rift'
@@ -4504,6 +4528,19 @@ export class AvengersRushEngine {
           : this.activeSpecialBoss
             ? 'Push Hela past 35% HP to trigger Surtur destroying Asgard.'
             : villain.mechanicHint,
+      introDescription: this.activeSpecialBoss ? villain.introLine : villain.slideDescription,
+      introTagline: this.activeSpecialBoss ? '' : villain.slideTagline,
+      introImageUrl: this.activeSpecialBoss ? '' : villain.slideImageUrl,
+      introProgress:
+        this.phase === 'fracture'
+          ? THREE.MathUtils.clamp(1 - this.fractureTimer / Math.max(0.1, this.introDuration), 0, 1)
+          : this.phase === 'intro'
+            ? THREE.MathUtils.clamp(1 - this.introTimer / Math.max(0.1, this.introDuration), 0, 1)
+            : 1,
+      defeatedProgress:
+        this.phase === 'defeated'
+          ? THREE.MathUtils.clamp(1 - this.defeatedTimer / 3.0, 0, 1)
+          : 0,
       tutorialText,
       tutorialVisible: this.stage === 'loki' && this.phase === 'playing' && tutorialText.length > 0 && this.matchElapsed < 22,
       companionActive: compActive,
