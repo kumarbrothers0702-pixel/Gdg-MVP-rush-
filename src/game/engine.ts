@@ -1735,10 +1735,8 @@ export class AvengersRushEngine {
   }
 
   private spawnCompanionForDoom(): void {
-    const profile = buildCombatProfile(this.telemetry);
-    const chosenId = this.config.novelty.combatMemoryEnabled
-      ? pickCompanionHero(this.selectedHero, profile.recommendedRole)
-      : HERO_LIST.find((id) => id !== this.selectedHero) ?? 'captain';
+    // Vision always joins as the AI sidekick on Doctor Doom regardless of player hero
+    const chosenId: HeroId = 'vision';
 
     this.companionHeroId = chosenId;
     const heroDef = HEROES[chosenId];
@@ -1758,8 +1756,8 @@ export class AvengersRushEngine {
     this.companionModel.root.position.set(this.companionX, 0, this.companionZ);
     this.scene.add(this.companionModel.root);
 
-    this.vfx.spawnShockwave(this.companionX, this.companionZ, 0x38bdf8, 0.8, 7.5, 0.7);
-    this.vfx.spawnBurst(this.companionX, 1.4, this.companionZ, 0x38bdf8, 22, 9, 1.1, 8);
+    this.vfx.spawnShockwave(this.companionX, this.companionZ, 0xeab308, 0.8, 7.5, 0.7);
+    this.vfx.spawnBurst(this.companionX, 1.4, this.companionZ, 0x10b981, 22, 9, 1.1, 8);
   }
 
   private spawnCoopNodes(): void {
@@ -4092,9 +4090,15 @@ export class AvengersRushEngine {
         this.companionAttackCd = decision === 'exploitOpening' ? 0.52 : 0.88;
         const dmg = decision === 'exploitOpening' ? 44 : 26;
         this.damageBoss(dmg, 'companion', decision === 'exploitOpening', decision === 'exploitOpening');
-        _v1.set(this.companionX, 1.35, this.companionZ);
+        _v1.set(this.companionX, this.companionHeroId === 'vision' ? 1.92 : 1.35, this.companionZ);
         _v2.set(this.bossX, 1.7, this.bossZ);
-        this.vfx.spawnBeam(_v1, _v2, this.companionHeroId === 'thor' ? 0x38bdf8 : 0x60a5fa, 0.25, 0.16);
+        const beamCol =
+          this.companionHeroId === 'vision'
+            ? 0xfacc15
+            : this.companionHeroId === 'thor'
+              ? 0x38bdf8
+              : 0x60a5fa;
+        this.vfx.spawnBeam(_v1, _v2, beamCol, 0.25, 0.16);
       }
     }
 
