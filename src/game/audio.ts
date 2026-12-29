@@ -120,6 +120,13 @@ export class ProceduralAudio {
     this.playNoise(0.08, 2600, 0.08, 2.5);
   }
 
+  public thunderCrack(): void {
+    this.playNoise(0.28, 1900, 0.24, 0.7);
+    this.playNoise(0.85, 220, 0.28, 0.9);
+    this.playTone(95, 28, 0.95, 'sawtooth', 0.26);
+    this.playTone(160, 42, 0.55, 'triangle', 0.18, 0.08);
+  }
+
   public shieldThrow(): void {
     this.playTone(720, 1220, 0.14, 'triangle', 0.16);
     this.playTone(1650, 980, 0.18, 'sine', 0.1);

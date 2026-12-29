@@ -3,6 +3,7 @@ import { Upload } from 'lucide-react';
 import { DevInspector } from './components/DevInspector';
 import { EndScreen } from './components/EndScreen';
 import { GameHUD } from './components/GameHUD';
+import { IntroOverlay } from './components/IntroOverlay';
 import { ModelViewerOverlay } from './components/ModelViewerOverlay';
 import { PracticeOverlay } from './components/PracticeOverlay';
 import { TitleAndSelect } from './components/TitleAndSelect';
@@ -27,6 +28,7 @@ export default function App() {
   const [snap, setSnap] = useState<GameUISnapshot | null>(null);
   const [devOpen, setDevOpen] = useState(false);
   const [draggingFile, setDraggingFile] = useState(false);
+  const [showIntro, setShowIntro] = useState(true);
 
   useEffect(() => {
     if (!mountRef.current) return;
@@ -152,7 +154,17 @@ export default function App() {
         </div>
       )}
 
-      {snap && (snap.phase === 'title' || snap.phase === 'select') && (
+      {showIntro && (!snap || snap.phase === 'title') && (
+        <IntroOverlay
+          heroesLoaded={snap?.showcaseHeroesLoaded ?? 0}
+          heroesTotal={snap?.showcaseHeroesTotal ?? 3}
+          onThunder={() => engineRef.current?.triggerThunder()}
+          onSweepStart={() => engineRef.current?.startTitleIntroSweep()}
+          onComplete={() => setShowIntro(false)}
+        />
+      )}
+
+      {snap && !showIntro && (snap.phase === 'title' || snap.phase === 'select') && (
         <TitleAndSelect
           mode={snap.phase}
           selectedHero={snap.selectedHero}

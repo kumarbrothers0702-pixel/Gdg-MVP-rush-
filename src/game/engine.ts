@@ -201,6 +201,9 @@ export class AvengersRushEngine {
   private weaponTemplates: WeaponTemplates = { shield: null, stormbreaker: null };
   private showcaseUserInteracting = false;
   private showcaseTransitionPending = true;
+  private titleSweepActive = false;
+  private titleSweepElapsed = 0;
+  private readonly titleSweepDuration = 2.8;
   private customModelLoading = false;
   private customModelError: string | null = null;
   private viewerTargetSlot: CharacterSlotId = 'ironman';
@@ -473,6 +476,7 @@ export class AvengersRushEngine {
       if (this.phase === 'title' || this.phase === 'select') {
         this.showcaseUserInteracting = true;
         this.showcaseTransitionPending = false;
+        this.titleSweepActive = false;
         this.orbitControls.autoRotate = false;
       }
     });
@@ -1170,6 +1174,7 @@ export class AvengersRushEngine {
     }
     this.phase = 'select';
     this.practiceComboView = false;
+    this.titleSweepActive = false;
     this.loadArena('hangar');
     this.showcaseGroup.visible = true;
     this.showcaseUserInteracting = false;
@@ -1188,6 +1193,7 @@ export class AvengersRushEngine {
     if (this.selectedHero === 'vision') this.selectedHero = 'ironman';
     this.clearCombatEntities();
     this.practiceComboView = false;
+    this.titleSweepActive = false;
     this.phase = 'title';
     this.loadArena('siege');
     this.showcaseGroup.visible = true;
@@ -1199,6 +1205,28 @@ export class AvengersRushEngine {
     this.orbitControls.autoRotate = !this.isSoftwareGl;
     this.orbitControls.autoRotateSpeed = 0.5;
     this.emitSnapshot(true);
+  }
+
+  public triggerThunder(): void {
+    this.audio.unlock();
+    this.audio.thunderCrack();
+  }
+
+  public startTitleIntroSweep(): void {
+    if (this.phase !== 'title') return;
+    this.titleSweepActive = true;
+    this.titleSweepElapsed = 0;
+    this.showcaseTransitionPending = false;
+    this.showcaseUserInteracting = false;
+    this.orbitControls.autoRotate = false;
+    // Start behind Iron Man, Captain America, and Thor for a full 360° reveal
+    this.camera.position.set(0, 4.2, -15.0);
+    this.orbitControls.target.set(0, 2.15, -4.0);
+    this.orbitControls.update();
+  }
+
+  public cancelTitleIntroSweep(): void {
+    this.titleSweepActive = false;
   }
 
   // --- Practice Combo Lab API ---
@@ -1473,6 +1501,7 @@ export class AvengersRushEngine {
     this.clearCombatEntities();
     this.phase = 'select';
     this.practiceComboView = false;
+    this.titleSweepActive = false;
     this.loadArena('hangar');
     this.showcaseGroup.visible = true;
     this.showcaseUserInteracting = false;
@@ -3172,6 +3201,29 @@ export class AvengersRushEngine {
       this.animateCharacterIdle(m, this.simTime + i * 1.1, isSelected ? 1.2 : 0.6, false, id);
     });
 
+    // 360° title reveal sweep (from behind the 3 heroes -> full rotation -> close-up front)
+    if (this.titleSweepActive && !inHangar && !this.showcaseUserInteracting) {
+      this.titleSweepElapsed += dt;
+      const p = THREE.MathUtils.clamp(this.titleSweepElapsed / this.titleSweepDuration, 0, 1);
+      const ease = p < 0.5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2;
+      const angle = Math.PI + ease * Math.PI * 2;
+      const radius = THREE.MathUtils.lerp(14.2, 10.6, ease);
+      const height = THREE.MathUtils.lerp(4.2, 2.8, ease);
+      const centerZ = THREE.MathUtils.lerp(-0.8, -0.4, ease);
+      this.camera.position.set(
+        Math.sin(angle) * radius,
+        height,
+        centerZ + Math.cos(angle) * radius
+      );
+      this.orbitControls.target.set(0, 2.15, -4.0);
+      if (p >= 1) {
+        this.titleSweepActive = false;
+        this.orbitControls.autoRotate = !this.isSoftwareGl;
+      }
+      this.orbitControls.update();
+      return;
+    }
+
     // Smooth initial transition into Tower Siege / Hangar, then let OrbitControls drive freely!
     if (this.showcaseTransitionPending && !this.showcaseUserInteracting) {
       const tx = inHangar
@@ -4663,6 +4715,10 @@ export class AvengersRushEngine {
       customModelLoading: this.customModelLoading,
       customModelError: this.customModelError,
       viewerAutoRotate: this.viewerAutoRotate,
+      showcaseHeroesLoaded: (['ironman', 'captain', 'thor'] as const).filter(
+        (id) => Boolean(this.customAssets[id])
+      ).length,
+      showcaseHeroesTotal: 3,
       summary: this.summary,
     };
     this.onSnapshot(snap);

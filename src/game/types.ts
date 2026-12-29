@@ -324,6 +324,8 @@ export interface GameUISnapshot {
   customModelLoading: boolean;
   customModelError: string | null;
   viewerAutoRotate: boolean;
+  showcaseHeroesLoaded: number;
+  showcaseHeroesTotal: number;
   summary: EndSummary | null;
 }
 
