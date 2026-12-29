@@ -203,7 +203,7 @@ export class AvengersRushEngine {
   private showcaseTransitionPending = true;
   private titleSweepActive = false;
   private titleSweepElapsed = 0;
-  private readonly titleSweepDuration = 2.8;
+  private readonly titleSweepDuration = 3.8;
   private customModelLoading = false;
   private customModelError: string | null = null;
   private viewerTargetSlot: CharacterSlotId = 'ironman';
@@ -3221,21 +3221,22 @@ export class AvengersRushEngine {
       this.animateCharacterIdle(m, this.simTime + i * 1.1, isSelected ? 1.2 : 0.6, false, id);
     });
 
-    // 360° title reveal sweep (from behind the 3 heroes -> full rotation -> close-up front)
+    // 540° (360° + 180°) continuous title reveal sweep -> closes in and lands in front of the 3 heroes
     if (this.titleSweepActive && !inHangar && !this.showcaseUserInteracting) {
       this.titleSweepElapsed += dt;
       const p = THREE.MathUtils.clamp(this.titleSweepElapsed / this.titleSweepDuration, 0, 1);
       const ease = p < 0.5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2;
-      const angle = Math.PI + ease * Math.PI * 2;
-      const radius = THREE.MathUtils.lerp(14.2, 10.6, ease);
-      const height = THREE.MathUtils.lerp(4.2, 2.8, ease);
-      const centerZ = THREE.MathUtils.lerp(-0.8, -0.4, ease);
+      const angle = Math.PI + ease * Math.PI * 3;
+      const radius = THREE.MathUtils.lerp(15.5, 7.4, ease);
+      const height = THREE.MathUtils.lerp(4.4, 2.3, ease);
+      const targetY = THREE.MathUtils.lerp(2.15, 1.65, ease);
+      const targetZ = THREE.MathUtils.lerp(-3.5, -0.5, ease);
       this.camera.position.set(
         Math.sin(angle) * radius,
         height,
-        centerZ + Math.cos(angle) * radius
+        -0.3 + Math.cos(angle) * radius
       );
-      this.orbitControls.target.set(0, 2.15, -4.0);
+      this.orbitControls.target.set(0, targetY, targetZ);
       if (p >= 1) {
         this.titleSweepActive = false;
         this.orbitControls.autoRotate = !this.isSoftwareGl;
