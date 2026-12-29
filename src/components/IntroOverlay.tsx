@@ -9,8 +9,8 @@ interface IntroOverlayProps {
 }
 
 const DOOM_TEXT = 'We Are Doomed';
-const MIN_GLITCH_MS = 4800;
-const MAX_WAIT_MS = 15000;
+const MIN_GLITCH_MS = 4500;
+const MAX_WAIT_MS = 8500;
 
 export function IntroOverlay({
   heroesLoaded,
@@ -25,11 +25,17 @@ export function IntroOverlay({
   const [maxElapsed, setMaxElapsed] = useState(false);
   const [fading, setFading] = useState(false);
   const finishedRef = useRef(false);
+  const onThunderRef = useRef(onThunder);
+  const onSweepStartRef = useRef(onSweepStart);
+  const onCompleteRef = useRef(onComplete);
+  onThunderRef.current = onThunder;
+  onSweepStartRef.current = onSweepStart;
+  onCompleteRef.current = onComplete;
 
-  // Typewriter effect for "We Are Doomed"
+  // Typewriter & timer effect — runs once on mount without resetting on parent re-renders
   useEffect(() => {
     const startDelay = window.setTimeout(() => {
-      onThunder();
+      onThunderRef.current();
       setFlashOn(true);
       window.setTimeout(() => setFlashOn(false), 160);
     }, 350);
@@ -47,7 +53,7 @@ export function IntroOverlay({
     // Periodic lightning crack flashes + thunder
     const flashTimer = window.setInterval(() => {
       setFlashOn(true);
-      onThunder();
+      onThunderRef.current();
       window.setTimeout(() => setFlashOn(false), 140);
     }, 1900);
 
@@ -61,17 +67,17 @@ export function IntroOverlay({
       window.clearTimeout(minTimer);
       window.clearTimeout(maxTimer);
     };
-  }, [onThunder]);
+  }, []);
 
   const triggerReveal = () => {
     if (finishedRef.current) return;
     finishedRef.current = true;
-    onThunder();
+    onThunderRef.current();
     setFading(true);
-    onSweepStart();
+    onSweepStartRef.current();
     window.setTimeout(() => {
-      onComplete();
-    }, 480);
+      onCompleteRef.current();
+    }, 450);
   };
 
   // Reveal once minimum 4.8s glitch finishes AND the 3 showcase heroes are loaded (or 15s cap)

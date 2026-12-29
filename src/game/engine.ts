@@ -496,8 +496,51 @@ export class AvengersRushEngine {
   }
 
   private async loadBundledModels(): Promise<void> {
+    const loadEntry = async (entry: (typeof BUNDLED_MODELS)[number]): Promise<void> => {
+      try {
+        const asset = await loadGLBFromUrl(
+          entry.url,
+          entry.fileName,
+          entry.slotId,
+          getSlotTargetHeight(entry.slotId),
+          !this.isSoftwareGl,
+          entry.variant
+        );
+        const targetMap = entry.variant === 'alt' ? this.customAltAssets : this.customAssets;
+        if (this.disposed || targetMap[entry.slotId]) {
+          disposeGLBAsset(asset);
+          return;
+        }
+        targetMap[entry.slotId] = asset;
+        if (entry.variant === 'base' && isHeroSlot(entry.slotId)) {
+          this.replaceShowcaseHero(entry.slotId);
+        }
+        if (
+          this.phase === 'viewer' &&
+          this.viewerTargetSlot === entry.slotId &&
+          this.viewerTargetVariant === entry.variant
+        ) {
+          this.mountViewerModel(entry.slotId, entry.variant);
+        }
+        this.emitSnapshot(true);
+      } catch (err) {
+        console.error(`Failed to load bundled model ${entry.url}:`, err);
+        if (
+          this.phase === 'viewer' &&
+          this.viewerTargetSlot === entry.slotId &&
+          this.viewerTargetVariant === entry.variant
+        ) {
+          this.customModelError =
+            err instanceof Error
+              ? `Failed to load ${entry.fileName}: ${err.message}`
+              : `Failed to load ${entry.fileName}`;
+          this.emitSnapshot(true);
+        }
+      }
+    };
+
     // Load standalone pulled weapon GLBs (Captain America Shield & King Thor Stormbreaker)
-    void Promise.all([
+    const weaponsTask = Promise.all([
       loadWeaponGLB('/models/weapons/captain_shield.glb', 0.82, 'shield', !this.isSoftwareGl)
         .then((grp) => {
           if (this.disposed) return;
@@ -514,51 +557,28 @@ export class AvengersRushEngine {
         .catch((err) => console.error('Failed to load stormbreaker.glb:', err)),
     ]);
 
-    if (BUNDLED_MODELS.length === 0) return;
-    await Promise.all(
-      BUNDLED_MODELS.map(async (entry) => {
-        try {
-          const asset = await loadGLBFromUrl(
-            entry.url,
-            entry.fileName,
-            entry.slotId,
-            getSlotTargetHeight(entry.slotId),
-            !this.isSoftwareGl,
-            entry.variant
-          );
-          const targetMap = entry.variant === 'alt' ? this.customAltAssets : this.customAssets;
-          if (this.disposed || targetMap[entry.slotId]) {
-            disposeGLBAsset(asset);
-            return;
-          }
-          targetMap[entry.slotId] = asset;
-          if (entry.variant === 'base' && isHeroSlot(entry.slotId)) {
-            this.replaceShowcaseHero(entry.slotId);
-          }
-          if (
-            this.phase === 'viewer' &&
-            this.viewerTargetSlot === entry.slotId &&
-            this.viewerTargetVariant === entry.variant
-          ) {
-            this.mountViewerModel(entry.slotId, entry.variant);
-          }
-          this.emitSnapshot(true);
-        } catch (err) {
-          console.error(`Failed to load bundled model ${entry.url}:`, err);
-          if (
-            this.phase === 'viewer' &&
-            this.viewerTargetSlot === entry.slotId &&
-            this.viewerTargetVariant === entry.variant
-          ) {
-            this.customModelError =
-              err instanceof Error
-                ? `Failed to load ${entry.fileName}: ${err.message}`
-                : `Failed to load ${entry.fileName}`;
-            this.emitSnapshot(true);
-          }
-        }
-      })
+    if (BUNDLED_MODELS.length === 0) {
+      await weaponsTask;
+      return;
+    }
+
+    // Priority wave: load the 3 visible title-screen heroes first so the intro finishes fast
+    const priorityEntries = BUNDLED_MODELS.filter(
+      (e) => e.variant === 'base' && isHeroSlot(e.slotId)
     );
+    const backgroundEntries = BUNDLED_MODELS.filter(
+      (e) => !(e.variant === 'base' && isHeroSlot(e.slotId))
+    );
+
+    await Promise.all([weaponsTask, ...priorityEntries.map(loadEntry)]);
+
+    // Stream remaining models in small batches in the background
+    const batchSize = 3;
+    for (let i = 0; i < backgroundEntries.length; i += batchSize) {
+      if (this.disposed) return;
+      const batch = backgroundEntries.slice(i, i + batchSize);
+      await Promise.all(batch.map(loadEntry));
+    }
   }
 
   private attachWeaponsToActiveRigs(): void {
